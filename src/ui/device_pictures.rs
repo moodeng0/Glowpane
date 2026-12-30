@@ -114,6 +114,7 @@ impl Picture<'_> {
             Kind::GraphicsCard => self.graphics_card(w, h),
             Kind::Headset | Kind::HeadsetStand => self.headset(w, h),
             Kind::MouseMat => self.mouse_mat(w, h),
+            Kind::Light if self.device.light_count() == 1 => self.bulb(w, h),
             _ => self.strip(w, h),
         }
         self.c.pop_move();
@@ -421,6 +422,12 @@ impl Picture<'_> {
     }
 
     fn strip(&mut self, w: f32, h: f32) {
+        if self.device.light_count() == 1 {
+            // The whole strip is one color.
+            let bar = rect(w * 0.09, h / 2.0 - 8.0, w * 0.82, 16.0);
+            self.body(bar.grow(5.0), 10.0);
+            return self.bar(bar, 1, None);
+        }
         let lights = self.device.light_count().clamp(1, 30);
         let (left, width, middle) = (w * 0.09, w * 0.82, h / 2.0);
         let step = width / lights as f32;
@@ -436,6 +443,31 @@ impl Picture<'_> {
             }
             self.c.fill(rect(center.0 - size / 2.0, middle - size / 2.0, size, size), size * 0.25, color);
         }
+    }
+}
+
+impl Picture<'_> {
+    fn bulb(&mut self, w: f32, h: f32) {
+        let size = (h * 0.21).min(w * 0.2);
+        let middle = (w / 2.0, h * 0.44);
+        let color = self.light(0.5, 0.5);
+        if color != DARK.into() {
+            let glow = [(0.0, color.alpha(170)), (1.0, color.alpha(0))];
+            self.c.oval(middle, size * 2.0, size * 2.0, Paint::Round(middle, size * 2.0, size * 2.0, &glow));
+        }
+        // The neck and the screw go first, so the glass covers where they meet.
+        let neck = rect(middle.0 - size * 0.45, middle.1 + size * 0.6, size * 0.9, size * 0.85);
+        self.c.fill(neck, size * 0.12, color);
+        let screw = rect(middle.0 - size * 0.42, neck.bottom() - 2.0, size * 0.84, size * 0.62);
+        self.body(screw, size * 0.14);
+        for i in 1..4 {
+            let y = screw.y + screw.h * i as f32 / 4.0;
+            self.c.line((screw.x + 2.0, y), (screw.right() - 2.0, y - 2.0), SEAM, 1.4);
+        }
+        self.c.oval(middle, size, size, color);
+        let shine = (middle.0 - size * 0.32, middle.1 - size * 0.36);
+        let soft = [(0.0, Color::argb(0x80FFFFFF)), (1.0, Color::argb(0x00FFFFFF))];
+        self.c.oval(shine, size * 0.5, size * 0.42, Paint::Round(shine, size * 0.5, size * 0.42, &soft));
     }
 }
 

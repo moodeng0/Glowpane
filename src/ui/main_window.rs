@@ -103,6 +103,10 @@ fn title_of(device: &Device) -> &'static str {
     }
 }
 
+fn open_rgb_button() -> &'static str {
+    if engine_setup::is_needed() { "Get OpenRGB" } else { "Start OpenRGB" }
+}
+
 impl MainWindow {
     pub fn new(shared: &Shared) -> MainWindow {
         let mut window = MainWindow {
@@ -168,6 +172,10 @@ impl MainWindow {
         let ready = self.cards.iter().filter(|card| card.can_be_included()).count();
         self.status = if ready == 1 { "1 device ready".into() } else { format!("{ready} devices ready") };
         self.fix = None;
+        if !shared.engine.has_open_rgb() {
+            self.status += ". Other lights need OpenRGB";
+            self.fix = Some(open_rgb_button());
+        }
         self.empty_text = if self.cards.is_empty() { "No lights found. Plug in a device that has RGB lighting and it will show up here." } else { "" };
 
         // Show what the lights are doing now.
@@ -183,13 +191,11 @@ impl MainWindow {
             return;
         }
         self.status = "Can't reach your lights".into();
-        (self.empty_text, self.fix) = if engine_setup::is_needed() {
-            (
-                "Glowpane uses a free program called OpenRGB to talk to your devices. Get it, and your devices will show up here.",
-                Some("Get OpenRGB"),
-            )
+        self.fix = Some(open_rgb_button());
+        self.empty_text = if engine_setup::is_needed() {
+            "Glowpane uses a free program called OpenRGB to talk to your devices. Get it, and your devices will show up here."
         } else {
-            ("Glowpane uses OpenRGB to talk to your devices, and it isn't running.", Some("Start OpenRGB"))
+            "Glowpane uses OpenRGB to talk to your devices, and it isn't running."
         };
     }
 

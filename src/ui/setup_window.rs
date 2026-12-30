@@ -80,16 +80,10 @@ impl SetupWindow {
         if self.is_removing { "Remove Glowpane" } else { "Glowpane Setup" }
     }
 
-    /// Asks to close. False means the work has to stop first, so nothing is left half done.
+    /// Asks to close. False means the work has to stop first, so nothing is left half done. Asking again always
+    /// works, in case it's stuck.
     pub fn may_close(&self) -> bool {
-        if self.step == Step::Working {
-            self.cancel.store(true, Relaxed);
-            return false;
-        }
-        if self.is_removing && self.step == Step::Finished {
-            installer::delete_app_after_closing();
-        }
-        true
+        self.step != Step::Working || self.cancel.swap(true, Relaxed)
     }
 
     // ---- Doing the work ----
@@ -164,7 +158,9 @@ impl SetupWindow {
             (false, Step::Ready) if self.wants_everything => {
                 "Also downloads OpenRGB, the free program that talks to your lights. Windows will ask for permission."
             }
-            (false, Step::Ready) => "Without OpenRGB, Glowpane can't find your lights. You can add it later from inside Glowpane.",
+            (false, Step::Ready) => {
+                "Without OpenRGB, most devices won't show up. Wi-Fi lights, VIA keyboards, Hator Skyfall, AULA SC620 and most Roccat mice still will."
+            },
         }
     }
 

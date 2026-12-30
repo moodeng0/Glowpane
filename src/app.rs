@@ -20,7 +20,7 @@ use crate::lighting::engine::{Engine, News};
 use crate::lighting::notes;
 use crate::settings::Settings;
 use crate::setup::signals::{self, Heard, Signal};
-use crate::setup::{Problem, Work, engine_setup};
+use crate::setup::{Problem, Work, engine_setup, installer};
 use crate::system;
 use crate::ui::canvas::Tools;
 use crate::ui::header_window::HeaderWindow;
@@ -183,6 +183,7 @@ pub fn run_app(started_by_windows: bool) -> Result<()> {
         }
     };
     let Heard::Listening(close) = signals::listen(signals::CLOSE) else { return Ok(()) };
+    installer::clear_leftovers();
 
     let host = Host::new()?;
     let courier = Courier::new(&host);
@@ -199,6 +200,7 @@ pub fn run_app(started_by_windows: bool) -> Result<()> {
     let port = system::test_mode().map_or(6742, |test| test.port);
     let tell = courier.clone();
     let engine = Engine::start(port, settings.looks_to_restore(), settings.fade_lights, move |news| tell.send(Letter::Lights(news)));
+    engine.set_wifi(settings.find_wifi_lights);
     let starts_hidden = started_by_windows && settings.start_hidden;
     let shared = Shared { settings, engine, actions: vec![], is_maximized: false };
     let tray = system::test_mode().is_none().then(|| Tray::new(&host));
@@ -490,7 +492,7 @@ impl App {
                 }
                 Action::SetUpHeaders(device) => {
                     let view = HeaderWindow::new(device);
-                    main.open_dialog("Set up fans", view.size(), Dialog::Headers(view));
+                    main.open_dialog("Set up fans and strips", view.size(), Dialog::Headers(view));
                     self.dialog_clock = Clock::new();
                 }
                 Action::CloseDialog => {
@@ -571,6 +573,7 @@ impl Main {
         let settings = &self.shared.settings;
         self.view.input.set_on(settings.show_input);
         self.shared.engine.set_fade_in(settings.fade_lights);
+        self.shared.engine.set_wifi(settings.find_wifi_lights);
         self.shared.engine.set_saved(settings.looks_to_restore());
         glass::apply(self.window.handle, settings);
         if let Some((window, _)) = &self.dialog {

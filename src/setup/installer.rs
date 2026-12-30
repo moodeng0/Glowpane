@@ -2,7 +2,7 @@
 //! copy shows the installer, and the installed copy runs the app.
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,12 +12,11 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{HSTRING, Interface};
 
-use super::{Problem, Work, signals};
+use super::{Doing, Problem, Work, signals};
 use crate::settings;
 use crate::system::{self, registry};
 
 pub const REMOVE_ARGUMENT: &str = "--uninstall";
-pub const NO_WINDOW: u32 = 0x0800_0000;
 
 // Windows shows everything listed here under Settings > Apps.
 const APPS_LIST_ENTRY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Glowpane";
@@ -69,53 +68,87 @@ pub fn is_setup_copy() -> bool {
 
 pub fn install(start_with_windows: bool, on_desktop: bool, work: &Work) -> Result<(), Problem> {
     (work.report)("Copying Glowpane…", 0.0);
+    clear_leftovers();
     close_running_copy()?;
-    fs::create_dir_all(folder())?;
+    fs::create_dir_all(folder()).or_say("Couldn't make a folder for Glowpane")?;
 
     // Copy to a spare name first, so stopping halfway never leaves a broken app behind.
     let (app, spare) = (app_path(), folder().join("Glowpane.exe.new"));
-    let copied = copy(&system::this_program(), &spare, work).and_then(|_| {
-        // The file stays locked for a moment after the app closes.
-        let mut tries = 1;
-        loop {
-            match fs::rename(&spare, &app) {
-                Ok(()) => return Ok(()),
-                Err(problem) if tries >= 20 => return Err(problem.into()),
-                Err(_) => tries += 1,
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-    });
+    let copied = copy(&system::this_program(), &spare, work).and_then(|_| replace(&app, &spare).or_say("Couldn't put the new Glowpane in place"));
     if copied.is_err() {
         let _ = fs::remove_file(&spare);
     }
     copied?;
+    (work.report)("Adding Glowpane to Windows…", 1.0);
 
-    make_shortcut(&start_menu_shortcut())?;
-    if on_desktop {
-        make_shortcut(&desktop_shortcut())?;
-    } else {
-        delete(&desktop_shortcut())?;
-    }
-    settings::set_starts_with_windows(start_with_windows, &app);
-    add_to_apps_list(&app)?;
-    Ok(())
+    // Some antivirus apps hold this up until you answer a question.
+    const PATIENCE: Duration = Duration::from_secs(20);
+    const STUCK: &str = "Glowpane is installed, but adding it to the Start menu got stuck. An antivirus app may be waiting for an answer.";
+    work.try_for(PATIENCE, move || add_to_windows(&app, start_with_windows, on_desktop))?.unwrap_or_else(|| Err(Problem::new(STUCK)))
+}
+
+// Glowpane works without any of these, so it tries all of them even if one fails.
+fn add_to_windows(app: &Path, start_with_windows: bool, on_desktop: bool) -> Result<(), Problem> {
+    settings::set_starts_with_windows(start_with_windows, app);
+    let listed = add_to_apps_list(app).or_say("Glowpane is installed, but it couldn't be added to the list of apps in Windows");
+    let desktop = if on_desktop { make_shortcut(&desktop_shortcut()) } else { delete(&desktop_shortcut()) };
+    let desktop = desktop.or_say("Glowpane is installed, but its desktop shortcut couldn't be changed");
+    let menu = make_shortcut(&start_menu_shortcut()).or_say("Glowpane is installed, but it couldn't be added to the Start menu");
+    listed.and(desktop).and(menu)
 }
 
 fn copy(from: &Path, to: &Path, work: &Work) -> Result<(), Problem> {
-    let (mut from, mut to) = (File::open(from)?, File::create(to)?);
-    let (total, mut copied) = (from.metadata()?.len().max(1), 0);
+    const FAILED: &str = "Couldn't save Glowpane on this PC";
+    let mut from = File::open(from).or_say("Couldn't read the setup file")?;
+    let mut to = File::create(to).or_say(FAILED)?;
+    let (total, mut copied) = (app_size().max(1), 0);
     let mut piece = vec![0; 256 * 1024];
     loop {
         work.check()?;
-        let count = from.read(&mut piece)?;
+        let count = from.read(&mut piece).or_say("Couldn't read the setup file")?;
         if count == 0 {
             return Ok(());
         }
-        to.write_all(&piece[..count])?;
+        to.write_all(&piece[..count]).or_say(FAILED)?;
         copied += count as u64;
         (work.report)("Copying Glowpane…", copied as f64 / total as f64);
     }
+}
+
+// Puts the new copy where the old one is.
+fn replace(app: &Path, new: &Path) -> io::Result<()> {
+    // The file stays locked for a moment after the app closes.
+    for _ in 0..8 {
+        if fs::rename(new, app).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    fs::metadata(new)?; // if something took the new one away, keep the old one
+    // Windows never replaces a program that's still running, such as a copy that got stuck while closing. But it
+    // does let us move it out of the way.
+    let old = move_away(app)?;
+    fs::rename(new, app).inspect_err(|_| {
+        let _ = fs::rename(&old, app);
+    })
+}
+
+/// Where old copies go when they can't be deleted yet.
+fn leftovers() -> PathBuf {
+    system::folder(&system::LOCAL).join("Temp").join("Glowpane")
+}
+
+fn move_away(app: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(leftovers())?;
+    let free = (1..).map(|number| leftovers().join(format!("Old Glowpane {number}.exe"))).find(|path| !path.exists());
+    let old = free.unwrap_or_default();
+    fs::rename(app, &old)?;
+    Ok(old)
+}
+
+/// Deletes old copies that aren't running anymore.
+pub fn clear_leftovers() {
+    let _ = fs::remove_dir_all(leftovers());
 }
 
 /// Opens the installed app the way clicking its shortcut would, even if setup is running as administrator.
@@ -123,7 +156,7 @@ pub fn open_app() {
     let _ = Command::new("explorer.exe").raw_arg(format!("\"{}\"", app_path().display())).spawn();
 }
 
-fn make_shortcut(at: &Path) -> Result<(), Problem> {
+fn make_shortcut(at: &Path) -> io::Result<()> {
     unsafe {
         let started = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let made = (|| {
@@ -140,7 +173,7 @@ fn make_shortcut(at: &Path) -> Result<(), Problem> {
     }
 }
 
-fn add_to_apps_list(app: &Path) -> Result<(), Problem> {
+fn add_to_apps_list(app: &Path) -> io::Result<()> {
     let write = |name: &str, value: &str| registry::write_text(APPS_LIST_ENTRY, name, value);
     let app_text = app.display().to_string();
     write("DisplayName", "Glowpane")?;
@@ -158,33 +191,32 @@ fn add_to_apps_list(app: &Path) -> Result<(), Problem> {
 // ---- Removing ----
 
 pub fn remove(also_settings: bool) -> Result<(), Problem> {
+    clear_leftovers();
     close_running_copy()?;
-    settings::set_starts_with_windows(false, &app_path());
-    delete(&start_menu_shortcut())?;
-    delete(&desktop_shortcut())?;
+    // This is the program that's running now. It can't delete itself, but it can move itself to the Temp folder,
+    // which Windows cleans up.
+    let app = app_path();
+    if app.exists() {
+        move_away(&app).or_say("Couldn't remove Glowpane")?;
+        clear_leftovers();
+    }
+    let _ = fs::remove_dir(folder()); // stays if there's something of yours in it
+    settings::set_starts_with_windows(false, &app);
+    for shortcut in [start_menu_shortcut(), desktop_shortcut()] {
+        delete(&shortcut).or_say("Couldn't remove a shortcut")?;
+    }
     if also_settings {
-        settings::delete_all()?;
+        settings::delete_all().or_say("Couldn't delete your settings")?;
     }
     registry::delete_key(APPS_LIST_ENTRY);
     Ok(())
 }
 
-fn delete(file: &Path) -> Result<(), Problem> {
+fn delete(file: &Path) -> io::Result<()> {
     match fs::remove_file(file) {
-        Err(problem) if problem.kind() != std::io::ErrorKind::NotFound => Err(problem.into()),
+        Err(problem) if problem.kind() != io::ErrorKind::NotFound => Err(problem),
         _ => Ok(()),
     }
-}
-
-/// A program can't delete itself while it's running, so this leaves a small hidden command behind that keeps
-/// trying for about 20 seconds. Call it right before closing.
-pub fn delete_app_after_closing() {
-    let (app, folder) = (app_path(), folder());
-    let (app, folder) = (app.display(), folder.display());
-    let command = format!(
-        "for /l %i in (1,1,20) do (del /f /q \"{app}\" & if exist \"{app}\" (ping -n 2 127.0.0.1 >nul) else (rmdir \"{folder}\" & exit))"
-    );
-    let _ = Command::new("cmd.exe").raw_arg(format!("/d /c \"{command}\"")).creation_flags(NO_WINDOW).current_dir(std::env::temp_dir()).spawn();
 }
 
 // ---- Closing the copy that's running now ----
@@ -200,4 +232,30 @@ fn close_running_copy() -> Result<(), Problem> {
         }
     }
     Err(Problem::new("Glowpane is still open. Right-click its icon near the clock, click Exit, then try again."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_copy_replaces_a_read_only_one_and_a_missing_one_changes_nothing() {
+        let here = std::env::temp_dir().join(format!("glowpane-replace-{}", std::process::id()));
+        fs::create_dir_all(&here).unwrap();
+        let (app, new) = (here.join("app"), here.join("new"));
+        fs::write(&app, "old").unwrap();
+        assert!(replace(&app, &new).is_err());
+        assert_eq!(fs::read_to_string(&app).unwrap(), "old");
+
+        let mut rights = fs::metadata(&app).unwrap().permissions();
+        rights.set_readonly(true);
+        fs::set_permissions(&app, rights).unwrap();
+        fs::write(&new, "new").unwrap();
+        replace(&app, &new).unwrap();
+        assert_eq!(fs::read_to_string(&app).unwrap(), "new");
+        assert!(!new.exists());
+        clear_leftovers();
+        assert!(!leftovers().exists(), "the read-only one should be gone too");
+        fs::remove_dir_all(here).unwrap();
+    }
 }

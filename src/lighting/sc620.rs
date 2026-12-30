@@ -59,7 +59,7 @@ fn ask(line: &Line, message: &Message, wait: Duration) -> Option<Message> {
 
 /// The address of the mouse, if one is plugged in. The cable wins if both are.
 pub fn find(known: &[&str]) -> Option<String> {
-    usb::choose(&[BY_CABLE, BY_DONGLE], PURPOSE, known)
+    usb::choose(&[BY_CABLE, BY_DONGLE], PURPOSE, known).into_iter().next()
 }
 
 /// A mouse that's plugged in, with a helper that sends its messages. The helper waits for slow answers, so the
@@ -92,7 +92,8 @@ pub fn describe(address: String) -> Device {
         .and_then(|answer| MODES.iter().position(|(_, value)| *value == answer[10] as i32));
     let (wanted, inbox) = channel();
     let to = address.clone();
-    let _ = std::thread::Builder::new().name("aula".into()).stack_size(256 * 1024).spawn(move || help(&to, &inbox));
+    let now = current.map(|place| MODES[place].1);
+    let _ = std::thread::Builder::new().name("aula".into()).stack_size(256 * 1024).spawn(move || help(&to, &inbox, now));
 
     let modes = MODES.iter().zip(0..).map(|((name, value), index)| Mode {
         index,
@@ -105,6 +106,7 @@ pub fn describe(address: String) -> Device {
         index: u32::MAX, // OpenRGB doesn't have it
         name: NAME.into(),
         key: NAME.into(),
+        location: String::new(),
         kind: Kind::Mouse,
         modes: modes.collect(),
         zones: vec![Zone { index: 0, name: "Mouse".into(), light_count: 1, min: 1, max: 1 }],
@@ -120,9 +122,9 @@ pub fn describe(address: String) -> Device {
     device
 }
 
-fn help(address: &str, inbox: &Receiver<i32>) {
+// `now` is the mode it has already, if we know.
+fn help(address: &str, inbox: &Receiver<i32>, mut now: Option<i32>) {
     const TRIES: u32 = 60;
-    let mut now = None;
     while let Ok(mut mode) = inbox.recv() {
         // Wireless mice fall asleep, so keep trying for a while.
         for _ in 0..TRIES {

@@ -124,19 +124,30 @@ pub struct Device {
     pub first_color: Rgb,
     /// A name that stays the same between runs, used to remember this device's look.
     pub key: String,
+    /// Where OpenRGB says it is, so we don't find the same device twice.
+    pub location: String,
     /// How it should look. The window changes this and the engine reads it, so they take turns.
     pub state: Mutex<State>,
     /// Set if Glowpane talks to it without OpenRGB.
     pub direct: Option<Box<dyn Direct>>,
 }
 
+/// Makes the device at an address.
+pub type Describe = Box<dyn FnOnce(String) -> Device>;
+
 /// A device that Glowpane talks to by itself.
 pub trait Direct: Send + Sync {
-    /// Where Windows says it's plugged in.
+    /// Where Windows says it's plugged in, or where it is on your Wi-Fi.
     fn address(&self) -> &str;
 
-    /// Sends a look the device can show, without waiting for it to arrive.
-    fn show(&self, device: &Device, look: &Look);
+    /// Sends a look the device can show, without waiting for it to arrive. Only for ones without live colors.
+    fn show(&self, _device: &Device, _look: &Look) {}
+
+    /// Sends one color per light, without waiting for them to arrive. Only for ones with live colors.
+    fn play(&self, _colors: Vec<Rgb>) {}
+
+    /// Glowpane is closing and the lights should be off. The last colors sent were black, which is enough for most.
+    fn turn_off(&self) {}
 }
 
 #[derive(Default)]
@@ -315,7 +326,9 @@ impl Device {
         let mut state = self.lock();
         state.settled = layers.last().map(|top| top.look.clone());
         state.layers = layers;
-        if !is_live {
+        // The ones we talk to ourselves know what they have already. If they were just plugged in another way, the
+        // last look may never have arrived.
+        if !is_live && self.direct.is_none() {
             state.last_sent = last_sent;
         }
     }
@@ -372,6 +385,7 @@ pub mod tests {
             active_mode: 0,
             first_color: Rgb::BLACK,
             key: "Test".into(),
+            location: String::new(),
             state: Mutex::default(),
             direct: None,
         }

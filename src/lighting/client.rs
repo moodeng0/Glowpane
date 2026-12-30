@@ -226,9 +226,10 @@ fn read_device(index: u32, data: &[u8]) -> io::Result<Device> {
     from.u32()?; // total size
     let kind = Kind::from_number(from.i32()?);
     let name = from.text()?;
-    for _ in 0..5 {
-        from.text()?; // brand, description, version, serial, location
+    for _ in 0..4 {
+        from.text()?; // brand, description, version, serial
     }
+    let location = from.text()?;
 
     let mode_count = from.u16()?;
     let active_mode = from.i32()?;
@@ -251,6 +252,7 @@ fn read_device(index: u32, data: &[u8]) -> io::Result<Device> {
         index,
         key: name.clone(),
         name,
+        location,
         kind,
         modes,
         zones,

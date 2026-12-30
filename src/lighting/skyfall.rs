@@ -7,13 +7,15 @@
 //! Messages are 64 bytes. The first says what to do and the rest is data. One byte is a check: 255 minus
 //! everything before it, added up.
 
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::device::{Device, Direct, Kind, Mode, Zone};
 use super::effects::{Effect, Look, Rgb};
+use super::notes::note;
 use super::usb::{self, Line};
 
 /// Settings are saved under this, so it stays the same even if the keyboard is too sleepy to say its model.
@@ -21,8 +23,10 @@ const NAME: &str = "Hator keyboard";
 const MAKER: u16 = 0x379A;
 const BY_CABLE: [u16; 2] = [0x1806, 0x1813];
 const BY_DONGLE: u16 = 0x1807;
+const BY_BLUETOOTH: [u16; 3] = [0x1808, 0x1805, 0x1812];
 /// The part of the keyboard that takes these messages.
 const PURPOSE: (u16, u16) = (0xFFFF, 2);
+const BLUETOOTH_PURPOSE: (u16, u16) = (0xFF55, 0x202);
 
 type Message = [u8; 64];
 
@@ -129,38 +133,117 @@ trait Talk {
 
 impl Talk for Line {
     fn send(&self, message: &Message) -> bool {
-        self.send_feature(message).is_ok()
+        if self.purpose == BLUETOOTH_PURPOSE {
+            self.write(&wrap(self.report, message), Duration::from_secs(1)).is_ok()
+        } else {
+            self.send_feature(message).is_ok()
+        }
     }
 
     fn fetch(&self) -> Option<Message> {
-        self.fetch_feature().ok()
+        if self.purpose != BLUETOOTH_PURPOSE {
+            return self.fetch_feature().ok();
+        }
+        // News from the keyboard, such as its battery, can arrive first.
+        const LONG: Duration = Duration::from_millis(500);
+        let started = Instant::now();
+        while started.elapsed() < LONG {
+            let answer = unwrap(&self.read(LONG.saturating_sub(started.elapsed())).ok()?);
+            if answer.is_some() {
+                return answer;
+            }
+        }
+        None
     }
 }
 
-/// An open line to the keyboard. The dongle passes messages on, but only one at a time and when it's ready.
+/// Over Bluetooth, messages and answers have this in front.
+const BLUETOOTH: u8 = 0x55;
+
+fn wrap(report: u8, message: &Message) -> [u8; 65] {
+    let mut whole = [0; 65];
+    (whole[0], whole[1]) = (report, BLUETOOTH);
+    whole[2..].copy_from_slice(&message[..63]); // the end is always empty
+    whole
+}
+
+fn unwrap(whole: &[u8; 65]) -> Option<Message> {
+    let mut message = [0; 64];
+    message[..63].copy_from_slice(&whole[2..]);
+    (whole[1] == BLUETOOTH).then_some(message)
+}
+
+/// How messages get to the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Cable,
+    /// It passes messages on, but only one at a time and when it's ready.
+    Dongle,
+    Bluetooth,
+}
+
+impl Way {
+    fn of(address: &str) -> Way {
+        match usb::numbers(address) {
+            Some((_, BY_DONGLE)) => Way::Dongle,
+            Some((_, product)) if BY_BLUETOOTH.contains(&product) => Way::Bluetooth,
+            _ => Way::Cable,
+        }
+    }
+}
+
+/// An open line to the keyboard.
 struct Keyboard<L> {
     line: L,
-    by_dongle: bool,
+    way: Way,
     is_chosen: bool,
+    /// What the dongle said last. Some dongles also say no while the keyboard is charging.
+    is_awake: bool,
     /// Two conversations at once would get each other's answers.
     _turn: Option<MutexGuard<'static, ()>>,
 }
 
-const MOMENT: Duration = Duration::from_millis(10);
+const MOMENT: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 10 });
 
 impl Keyboard<Line> {
-    fn open(address: &str) -> Option<Keyboard<Line>> {
+    /// `wait` is how long another conversation may take to finish.
+    fn open(address: &str, wait: Duration) -> Option<Keyboard<Line>> {
         static TURN: Mutex<()> = Mutex::new(());
-        let turn = TURN.lock().unwrap_or_else(|broken| broken.into_inner());
-        let by_dongle = address.contains(&format!("pid_{BY_DONGLE:04x}"));
-        Some(Keyboard { line: Line::open(address).ok()?, by_dongle, is_chosen: false, _turn: Some(turn) })
+        let started = Instant::now();
+        let turn = loop {
+            match TURN.try_lock() {
+                Ok(turn) => break turn,
+                Err(TryLockError::Poisoned(broken)) => break broken.into_inner(),
+                Err(TryLockError::WouldBlock) if started.elapsed() > wait => return None,
+                Err(TryLockError::WouldBlock) => sleep(MOMENT),
+            }
+        };
+        Some(Keyboard { line: Line::open(address).ok()?, way: Way::of(address), is_chosen: false, is_awake: true, _turn: Some(turn) })
     }
+}
+
+/// How it went when we tried to show something.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Outcome {
+    Shown,
+    /// It never answers, but we sent it a few times.
+    Guessed,
+    /// It's asleep, switched off or connected in another way.
+    Waiting,
+}
+
+/// How often we sent something without getting an answer.
+#[derive(Default)]
+struct Guesses {
+    what: Option<Wanted>,
+    count: u32,
+    was_awake: bool,
+    is_silent: bool,
 }
 
 impl<L: Talk> Keyboard<L> {
     // Waits until the dongle is ready to pass something on (byte 5) or has an answer (byte 0).
-    fn wait_for_dongle(&self, byte: usize) -> bool {
-        let mut times_asleep = 0;
+    fn wait_for_dongle(&mut self, byte: usize) -> bool {
         for _ in 0..5 {
             sleep(MOMENT * 10);
             let mut ask = [0; 64];
@@ -170,14 +253,7 @@ impl<L: Talk> Keyboard<L> {
             }
             sleep(MOMENT);
             let Some(status) = self.line.fetch() else { return false };
-            if status[3] != 0 {
-                // It's asleep or switched off. Once could be an answer meant for another app.
-                times_asleep += 1;
-                if times_asleep == 2 {
-                    return false;
-                }
-                continue;
-            }
+            self.is_awake = status[3] == 0;
             // 1 is a keyboard, 2 a mouse and 3 is both.
             if matches!(status[6], 1 | 3) && status[byte] == 1 {
                 return true;
@@ -186,9 +262,10 @@ impl<L: Talk> Keyboard<L> {
         false
     }
 
-    fn tell(&mut self, message: &Message) -> bool {
-        if self.by_dongle {
-            if !self.wait_for_dongle(5) {
+    // `anyway` sends it even if the dongle never says it's ready.
+    fn tell(&mut self, message: &Message, anyway: bool) -> bool {
+        if self.way == Way::Dongle {
+            if !self.wait_for_dongle(5) && !anyway {
                 return false;
             }
             sleep(MOMENT);
@@ -196,27 +273,35 @@ impl<L: Talk> Keyboard<L> {
                 let mut choose = [0; 64];
                 (choose[0], choose[1]) = (CHOOSE, THE_KEYBOARD);
                 self.is_chosen = self.line.send(&choose);
+                sleep(MOMENT);
             }
         }
-        sleep(MOMENT);
+        sleep(if self.way == Way::Bluetooth { MOMENT * 10 } else { MOMENT });
         self.line.send(message)
     }
 
     fn ask(&mut self, what: u8) -> Option<Message> {
-        if !self.tell(&message(what, &[], 7)) {
+        if !self.tell(&message(what, &[], 7), false) {
             return None;
         }
-        if self.by_dongle {
-            if !self.wait_for_dongle(0) {
-                return None;
+        // The first answer can be a late one, to something from before.
+        for _ in 0..3 {
+            if self.way == Way::Dongle {
+                if !self.wait_for_dongle(0) {
+                    return None;
+                }
+                sleep(MOMENT);
+                let mut fetch = [0; 64];
+                fetch[0] = FETCH;
+                self.line.send(&fetch);
             }
             sleep(MOMENT);
-            let mut fetch = [0; 64];
-            fetch[0] = FETCH;
-            self.line.send(&fetch);
+            let answer = self.line.fetch()?;
+            if answer[0] == what {
+                return Some(answer);
+            }
         }
-        sleep(MOMENT);
-        self.line.fetch().filter(|answer| answer[0] == what)
+        None
     }
 
     fn setting(&mut self, what: u8) -> Option<Setting> {
@@ -227,31 +312,64 @@ impl<L: Talk> Keyboard<L> {
         self.ask(GET_MODEL).map(|answer| u32::from_le_bytes([answer[1], answer[2], answer[3], answer[4]]))
     }
 
-    /// True once there's nothing left to do. The keyboard only gets what it doesn't show already.
-    fn show(&mut self, wanted: &Wanted, known: &mut Known) -> bool {
-        known.model = known.model.or_else(|| (0..3).find_map(|_| self.model()));
-        let has_sides = known.model.is_some_and(|model| about(model).is_some());
+    /// Gets the keyboard to show what we want. It only gets what it doesn't show already.
+    fn show(&mut self, wanted: &Wanted, known: &mut Known, guesses: &mut Guesses) -> Outcome {
+        let is_awake = self.way != Way::Dongle || (self.wait_for_dongle(5) && self.is_awake);
+        // What it was told in its sleep doesn't count.
+        if guesses.what != Some(*wanted) || (is_awake && !guesses.was_awake) {
+            (guesses.what, guesses.count) = (Some(*wanted), 0);
+        }
+        guesses.was_awake = is_awake;
+        if !guesses.is_silent && self.check(wanted, known) {
+            return Outcome::Shown;
+        }
+        // It doesn't answer. Some never do, even though they listen, so send it anyway.
+        if guesses.count < MOST_TRIES {
+            if !self.guess(wanted, known) {
+                return Outcome::Waiting;
+            }
+            guesses.count += 1;
+        } else if !is_awake {
+            return Outcome::Waiting;
+        }
+        guesses.is_silent = !self.check(wanted, known);
+        if !guesses.is_silent {
+            Outcome::Shown
+        } else if guesses.count == MOST_TRIES && is_awake {
+            Outcome::Guessed
+        } else {
+            Outcome::Waiting
+        }
+    }
+
+    // Compares what the keyboard says it shows with what we want, and sends what's different. False means it
+    // doesn't answer.
+    fn check(&mut self, wanted: &Wanted, known: &mut Known) -> bool {
         // The first round sends. The others check that it arrived, and send it again if it got lost on the way.
-        for round in 0..=MOST_TRIES {
-            let keys = (SET_KEYS, GET_KEYS, wanted.keys, &mut known.keys);
-            let sides = (SET_SIDES, GET_SIDES, wanted.sides, &mut known.sides);
+        for _ in 0..=MOST_TRIES {
+            if known.keys.now.is_none() {
+                known.keys.hear(self.setting(GET_KEYS));
+                if known.keys.now.is_none() {
+                    return false;
+                }
+            }
+            if known.model.is_none() {
+                known.model = (0..3).find_map(|_| self.model());
+            }
             let mut is_done = true;
-            for (set, get, wanted, part) in [Some(keys), has_sides.then_some(sides)].into_iter().flatten() {
+            for (set, get, wanted, part) in parts(wanted, known) {
                 if part.now.is_none() {
                     part.hear(self.setting(get));
                 }
-                if part.now == Some(wanted) || part.tries_for(wanted) == MOST_TRIES {
+                let Some(now) = part.now else { return false };
+                if now == wanted || part.tries_for(wanted) == MOST_TRIES {
                     *part = Part { now: Some(wanted), sent: None };
                     continue;
                 }
-                if part.now.is_none() && round > 0 {
-                    return false; // it doesn't answer right now
-                }
-                if !self.tell(&message(set, &wanted, 8)) {
+                if !self.tell(&message(set, &wanted, 8), false) {
                     return false;
                 }
-                part.sent = Some(Sent { what: wanted, before: part.now, tries: part.tries_for(wanted) + 1 });
-                part.now = None;
+                *part = Part { now: None, sent: Some(Sent { what: wanted, before: now, tries: part.tries_for(wanted) + 1 }) };
                 is_done = false;
                 sleep(MOMENT * 10); // it needs a moment to save
             }
@@ -261,6 +379,28 @@ impl<L: Talk> Keyboard<L> {
         }
         true
     }
+
+    fn guess(&mut self, wanted: &Wanted, known: &mut Known) -> bool {
+        for (set, _, wanted, part) in parts(wanted, known) {
+            if part.now != Some(wanted) {
+                if !self.tell(&message(set, &wanted, 8), true) {
+                    return false;
+                }
+                part.now = None;
+                sleep(MOMENT * 10);
+            }
+        }
+        true
+    }
+}
+
+/// How to set and get the keys and the side lights, what they should show and what they do show.
+fn parts<'a>(wanted: &Wanted, known: &'a mut Known) -> impl Iterator<Item = (u8, u8, Setting, &'a mut Part)> {
+    // All of Hator's have side lights, so only leave them out if it's one we've never heard of.
+    let has_sides = known.model.is_none_or(|model| about(model).is_some());
+    let keys = (SET_KEYS, GET_KEYS, wanted.keys, &mut known.keys);
+    let sides = (SET_SIDES, GET_SIDES, wanted.sides, &mut known.sides);
+    [Some(keys), has_sides.then_some(sides)].into_iter().flatten()
 }
 
 fn about(model: u32) -> Option<(&'static str, i32)> {
@@ -288,7 +428,7 @@ struct Part {
 
 struct Sent {
     what: Setting,
-    before: Option<Setting>,
+    before: Setting,
     tries: u32,
 }
 
@@ -302,16 +442,19 @@ impl Part {
         self.now = now;
         // Any change means the message arrived, even if the keyboard writes it a little differently.
         if let (Some(now), Some(sent)) = (now, &self.sent)
-            && sent.before.is_some_and(|before| before != now)
+            && sent.before != now
         {
             *self = Part { now: Some(sent.what), sent: None };
         }
     }
 }
 
-/// The address of the keyboard, if one is plugged in. The cable wins if both are.
+/// The addresses of every way to reach the keyboard, one per line. The cable is first, because it's the surest.
 pub fn find(known: &[&str]) -> Option<String> {
-    usb::choose(&[BY_CABLE[0], BY_CABLE[1], BY_DONGLE].map(|product| (MAKER, product)), PURPOSE, known)
+    let known: Vec<&str> = known.iter().flat_map(|all| all.lines()).collect();
+    let mut ways = usb::choose(&[BY_CABLE[0], BY_CABLE[1], BY_DONGLE].map(|product| (MAKER, product)), PURPOSE, &known);
+    ways.extend(usb::choose(&BY_BLUETOOTH.map(|product| (MAKER, product)), BLUETOOTH_PURPOSE, &known));
+    (!ways.is_empty()).then(|| ways.join("\n"))
 }
 
 /// A keyboard that's plugged in, with a helper that sends its messages. The helper waits for slow answers, so
@@ -331,15 +474,23 @@ impl Direct for Skyfall {
     }
 }
 
+/// The last model number we heard, in case the keyboard is too sleepy to say it next time.
+static LAST_MODEL: AtomicU32 = AtomicU32::new(0);
+
 /// Describes the keyboard the way OpenRGB describes its devices.
 pub fn describe(address: String) -> Device {
     let mut known = Known::default();
-    if let Some(mut keyboard) = Keyboard::open(&address) {
-        known.model = keyboard.model();
-        if known.model.is_some() {
-            known.keys.now = keyboard.setting(GET_KEYS);
+    // The other lights stand still during this, so don't wait long.
+    for way in address.lines() {
+        if let Some(mut keyboard) = Keyboard::open(way, Duration::from_millis(300)) {
+            known.model = keyboard.model();
+            if known.model.is_some() {
+                known.keys.now = keyboard.setting(GET_KEYS);
+                break;
+            }
         }
     }
+    known.model = known.model.or(Some(LAST_MODEL.load(Relaxed)).filter(|model| *model != 0));
     let model = known.model;
     let look = known.keys.now.as_ref().and_then(look_of);
     let (wanted, inbox) = channel();
@@ -358,6 +509,7 @@ pub fn describe(address: String) -> Device {
         index: u32::MAX, // OpenRGB doesn't have it
         name: name.into(),
         key: NAME.into(),
+        location: String::new(),
         kind: Kind::Keyboard,
         modes: modes.collect(),
         zones: vec![Zone { index: 0, name: "Keyboard".into(), light_count: keys, min: keys, max: keys }],
@@ -374,22 +526,46 @@ pub fn describe(address: String) -> Device {
 }
 
 fn help(address: &str, inbox: &Receiver<Wanted>, mut known: Known) {
+    let mut ways: Vec<(&str, Guesses)> = address.lines().map(|way| (way, Guesses::default())).collect();
     while let Ok(mut wanted) = inbox.recv() {
-        loop {
+        for round in 0.. {
             while let Ok(newer) = inbox.try_recv() {
                 wanted = newer;
             }
-            if Keyboard::open(address).is_some_and(|mut keyboard| keyboard.show(&wanted, &mut known)) {
+            if show(&mut ways, &wanted, &mut known) {
                 break;
             }
-            // Wireless keyboards fall asleep, so keep looking. That only asks the dongle.
-            match inbox.recv_timeout(Duration::from_secs(5)) {
+            // Wireless keyboards fall asleep, so keep looking.
+            match inbox.recv_timeout(Duration::from_secs(if round < 60 { 5 } else { 30 })) {
                 Ok(newer) => wanted = newer,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return, // unplugged
             }
         }
     }
+}
+
+// Tries every way until one works. The one that worked goes first next time. True means there's nothing left to do.
+fn show(ways: &mut [(&str, Guesses)], wanted: &Wanted, known: &mut Known) -> bool {
+    let mut is_waiting = false;
+    for place in 0..ways.len() {
+        let (address, guesses) = &mut ways[place];
+        let keyboard = Keyboard::open(address, Duration::from_secs(20));
+        let outcome = keyboard.map_or(Outcome::Waiting, |mut keyboard| keyboard.show(wanted, known, guesses));
+        note(format!("{:?}: {outcome:?}", Way::of(address)));
+        match outcome {
+            Outcome::Shown => {
+                if let Some(model) = known.model {
+                    LAST_MODEL.store(model, Relaxed);
+                }
+                ways[..=place].rotate_right(1);
+                return true;
+            }
+            Outcome::Guessed => {}
+            Outcome::Waiting => is_waiting = true,
+        }
+    }
+    !is_waiting
 }
 
 #[cfg(test)]
@@ -402,6 +578,8 @@ mod tests {
     struct Pretend {
         by_dongle: bool,
         asleep: bool,
+        /// Some dongles say this in the same place as being asleep.
+        charging: bool,
         keys: Setting,
         sides: Setting,
         is_chosen: bool,
@@ -413,6 +591,8 @@ mod tests {
         taken: u32,
         /// Never says what it shows.
         is_shy: bool,
+        /// Never answers anything.
+        is_mute: bool,
     }
 
     impl Talk for RefCell<Pretend> {
@@ -423,7 +603,7 @@ mod tests {
                     STATUS => {
                         it.next = [0; 64];
                         it.next[0] = it.waiting.is_some() as u8;
-                        it.next[3] = it.asleep as u8;
+                        it.next[3] = (it.asleep || it.charging) as u8;
                         (it.next[5], it.next[6]) = (1, 1);
                         return true;
                     }
@@ -436,7 +616,11 @@ mod tests {
                         it.next = it.waiting.take().expect("nothing to fetch");
                         return true;
                     }
-                    _ => assert!(it.is_chosen && !it.asleep, "the dongle wasn't ready"),
+                    _ => assert!(it.is_chosen, "the dongle doesn't know who it's for"),
+                }
+                if it.asleep {
+                    it.waiting = None;
+                    return true;
                 }
             }
             let check_at = if matches!(message[0], SET_KEYS | SET_SIDES) { 8 } else { 7 };
@@ -461,7 +645,7 @@ mod tests {
                 answer = [0x55; 64];
             }
             if it.by_dongle {
-                it.waiting = Some(answer).filter(|_| message[0] >= 0x80);
+                it.waiting = Some(answer).filter(|_| message[0] >= 0x80 && !it.is_mute);
             } else {
                 it.next = answer;
             }
@@ -475,16 +659,36 @@ mod tests {
 
     fn keyboard(by_dongle: bool) -> Keyboard<RefCell<Pretend>> {
         let rainbow = [4, 2, 4, 8, 0, 0, 0];
-        let line = Pretend { by_dongle, asleep: false, keys: rainbow, sides: rainbow, is_chosen: false, waiting: None, next: [0; 64], saves: 0, lost: 0, taken: 0, is_shy: false };
-        Keyboard { line: RefCell::new(line), by_dongle, is_chosen: false, _turn: None }
+        let line = Pretend {
+            by_dongle,
+            asleep: false,
+            charging: false,
+            keys: rainbow,
+            sides: rainbow,
+            is_chosen: false,
+            waiting: None,
+            next: [0; 64],
+            saves: 0,
+            lost: 0,
+            taken: 0,
+            is_shy: false,
+            is_mute: false,
+        };
+        let way = if by_dongle { Way::Dongle } else { Way::Cable };
+        Keyboard { line: RefCell::new(line), way, is_chosen: false, is_awake: true, _turn: None }
+    }
+
+    fn color(color: u32) -> Wanted {
+        Wanted::new(&Look::new(Effect::Solid, Rgb::hex(color)))
     }
 
     #[test]
     fn a_color_reaches_the_keys_and_the_sides_once() {
         for by_dongle in [false, true] {
-            let (mut keyboard, mut known) = (keyboard(by_dongle), Known::default());
-            let red = Wanted::new(&Look::new(Effect::Solid, Rgb::hex(0xFF0000)));
-            assert!(keyboard.show(&red, &mut known) && keyboard.show(&red, &mut known));
+            let (mut keyboard, mut known, mut guesses) = (keyboard(by_dongle), Known::default(), Guesses::default());
+            for _ in 0..2 {
+                assert_eq!(keyboard.show(&color(0xFF0000), &mut known, &mut guesses), Outcome::Shown);
+            }
             let it = keyboard.line.borrow();
             assert_eq!((it.keys, it.sides, it.saves), ([1, 2, 4, 7, 255, 0, 0], [1, 2, 4, 7, 255, 0, 0], 2));
             assert_eq!(known.model.and_then(about), Some(("Hator Skyfall 80 Pro", 82)));
@@ -493,59 +697,92 @@ mod tests {
 
     #[test]
     fn nothing_is_saved_when_it_already_looks_right() {
-        let (mut keyboard, mut known) = (keyboard(true), Known::default());
+        let (mut keyboard, mut known, mut guesses) = (keyboard(true), Known::default(), Guesses::default());
         let look = Look { speed: 0.25, ..Look::new(Effect::Rainbow, Rgb::hex(0x123456)) };
         let wanted = Wanted::new(&look);
         (keyboard.line.get_mut().keys, keyboard.line.get_mut().sides) = (wanted.keys, wanted.sides);
-        assert!(keyboard.show(&wanted, &mut known));
+        assert_eq!(keyboard.show(&wanted, &mut known, &mut guesses), Outcome::Shown);
         assert_eq!(keyboard.line.borrow().saves, 0);
     }
 
     #[test]
     fn a_sleeping_keyboard_gets_it_after_waking_up() {
-        let (mut keyboard, mut known) = (keyboard(true), Known::default());
+        let (mut keyboard, mut known, mut guesses) = (keyboard(true), Known::default(), Guesses::default());
         keyboard.line.get_mut().asleep = true;
         let off = Wanted::new(&Look::off());
-        assert!(!keyboard.show(&off, &mut known));
+        for _ in 0..10 {
+            assert_eq!(keyboard.show(&off, &mut known, &mut guesses), Outcome::Waiting);
+        }
         assert_eq!(keyboard.line.borrow().saves, 0);
         keyboard.line.get_mut().asleep = false;
-        assert!(keyboard.show(&off, &mut known));
-        assert_eq!(keyboard.line.borrow().keys[2], 0);
+        assert_eq!(keyboard.show(&off, &mut known, &mut guesses), Outcome::Shown);
+        assert_eq!((keyboard.line.borrow().keys[2], keyboard.line.borrow().saves), (0, 2));
+    }
+
+    #[test]
+    fn a_charging_keyboard_isnt_mistaken_for_a_sleeping_one() {
+        let (mut keyboard, mut known, mut guesses) = (keyboard(true), Known::default(), Guesses::default());
+        keyboard.line.get_mut().charging = true;
+        assert_eq!(keyboard.show(&color(0xFF0000), &mut known, &mut guesses), Outcome::Shown);
+        assert_eq!(keyboard.line.borrow().saves, 2);
     }
 
     #[test]
     fn a_lost_message_is_sent_again() {
-        let (mut keyboard, mut known) = (keyboard(true), Known::default());
+        let (mut keyboard, mut known, mut guesses) = (keyboard(true), Known::default(), Guesses::default());
         keyboard.line.get_mut().lost = 2;
-        let red = Wanted::new(&Look::new(Effect::Solid, Rgb::hex(0xFF0000)));
-        assert!(keyboard.show(&red, &mut known));
+        let red = color(0xFF0000);
+        assert_eq!(keyboard.show(&red, &mut known, &mut guesses), Outcome::Shown);
         let it = keyboard.line.borrow();
         assert_eq!((it.keys, it.sides, it.saves), (red.keys, red.sides, 2));
     }
 
     #[test]
     fn another_app_taking_answers_does_no_harm() {
-        let (mut keyboard, mut known) = (keyboard(true), Known::default());
-        keyboard.line.get_mut().taken = 1;
-        let red = Wanted::new(&Look::new(Effect::Solid, Rgb::hex(0xFF0000)));
-        assert!(keyboard.show(&red, &mut known));
-        keyboard.line.get_mut().taken = 1;
-        let blue = Wanted::new(&Look::new(Effect::Solid, Rgb::hex(0x0000FF)));
-        assert!(keyboard.show(&blue, &mut known));
-        let it = keyboard.line.borrow();
-        assert_eq!((it.keys, it.sides, it.saves), (blue.keys, blue.sides, 4));
+        let (mut keyboard, mut known, mut guesses) = (keyboard(true), Known::default(), Guesses::default());
+        for wanted in [color(0xFF0000), color(0x0000FF)] {
+            keyboard.line.get_mut().taken = 1;
+            assert_eq!(keyboard.show(&wanted, &mut known, &mut guesses), Outcome::Shown);
+            let it = keyboard.line.borrow();
+            assert_eq!((it.keys, it.sides), (wanted.keys, wanted.sides));
+        }
+        assert_eq!(keyboard.line.borrow().saves, 4);
     }
 
     #[test]
-    fn a_keyboard_that_never_says_what_it_shows_isnt_told_forever() {
-        let (mut keyboard, mut known) = (keyboard(true), Known::default());
-        keyboard.line.get_mut().is_shy = true;
-        let red = Wanted::new(&Look::new(Effect::Solid, Rgb::hex(0xFF0000)));
-        let rounds = (0..20).take_while(|_| !keyboard.show(&red, &mut known)).count();
-        assert!(rounds < 20);
-        assert!(keyboard.show(&red, &mut known));
-        let it = keyboard.line.borrow();
-        assert_eq!((it.keys, it.sides, it.saves), (red.keys, red.sides, 2 * MOST_TRIES));
+    fn a_keyboard_that_never_answers_still_gets_it_but_not_forever() {
+        for is_mute in [false, true] {
+            let (mut keyboard, mut known, mut guesses) = (keyboard(true), Known::default(), Guesses::default());
+            (keyboard.line.get_mut().is_shy, keyboard.line.get_mut().is_mute) = (true, is_mute);
+            for (wanted, saves) in [(color(0xFF0000), 6), (color(0x0000FF), 12)] {
+                let outcomes: Vec<Outcome> = (0..6).map(|_| keyboard.show(&wanted, &mut known, &mut guesses)).collect();
+                assert_eq!(outcomes[..2], [Outcome::Waiting; 2]);
+                assert_eq!(outcomes[2..], [Outcome::Guessed; 4]);
+                let it = keyboard.line.borrow();
+                assert_eq!((it.keys, it.sides, it.saves), (wanted.keys, wanted.sides, saves));
+            }
+            // And if it does answer one day, that's fine too.
+            (keyboard.line.get_mut().is_shy, keyboard.line.get_mut().is_mute) = (false, false);
+            assert_eq!(keyboard.show(&color(0x00FF00), &mut known, &mut guesses), Outcome::Shown);
+        }
+    }
+
+    #[test]
+    fn bluetooth_messages_match_what_hators_own_app_sends() {
+        let ask = message(GET_MODEL, &[], 7);
+        let whole = wrap(6, &ask);
+        assert_eq!(whole[..11], [6, 0x55, 0x8F, 0, 0, 0, 0, 0, 0, 0x70, 0]);
+        assert_eq!(unwrap(&whole), Some(ask));
+        let mut battery = [0; 65];
+        (battery[0], battery[1], battery[2]) = (6, 0x77, 80);
+        assert_eq!(unwrap(&battery), None);
+    }
+
+    #[test]
+    fn every_way_is_told_apart() {
+        assert_eq!(Way::of("hid#vid_379a&pid_1806&mi_02#8"), Way::Cable);
+        assert_eq!(Way::of("hid#vid_379a&pid_1807&mi_02#8"), Way::Dongle);
+        assert_eq!(Way::of("hid#{00001812}_dev_vid&02379a_pid&1808_rev&0110_c0ffee"), Way::Bluetooth);
     }
 
     #[test]

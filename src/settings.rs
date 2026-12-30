@@ -20,6 +20,7 @@ pub struct Settings {
     pub lights_off_when_locked: bool,
     pub lights_off_on_exit: bool,
     pub fade_lights: bool,
+    pub find_wifi_lights: bool,
 
     pub use_glass: bool,
     pub transparency: f64,
@@ -45,6 +46,7 @@ impl Default for Settings {
             lights_off_when_locked: false,
             lights_off_on_exit: false,
             fade_lights: true,
+            find_wifi_lights: false, // Windows may ask about it, so only for people who want it
             use_glass: true,
             transparency: 50.0,
             ambient_glow: true,

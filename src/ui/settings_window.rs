@@ -9,7 +9,7 @@ use crate::app::{Action, Shared};
 use crate::settings::{self, Settings};
 use crate::system;
 
-pub const SIZE: (f32, f32) = (460.0, 540.0);
+pub const SIZE: (f32, f32) = (460.0, 568.0);
 
 pub struct SettingsWindow {
     starts_with_windows: bool, // Windows keeps this one, and asking it for every frame would be slow
@@ -60,7 +60,14 @@ impl SettingsWindow {
             ],
         );
         label(ui, lighting, "Lighting");
-        y += 8.0;
+        let (text, wifi) = ("Find lights on my Wi-Fi", id("Find lights on my Wi-Fi"));
+        let touch = ui.check_box(wifi, COLUMN, y, text, s.find_wifi_lights, true);
+        ui.tip(wifi, touch, "Works with WLED, Govee, LIFX and WiZ. For Govee, switch on LAN Control in its app first. Click Allow if Windows asks.");
+        if touch.clicked {
+            s.find_wifi_lights = !s.find_wifi_lights;
+            changed = true;
+        }
+        y += ROW + 8.0;
 
         label(ui, y + 7.0, "Look");
         if let Some(side) = ui.switch(id("look"), rect(COLUMN, y, right - COLUMN, 32.0), ["Glass", "Solid"], !s.use_glass as usize) {

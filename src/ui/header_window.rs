@@ -51,7 +51,7 @@ impl HeaderWindow {
     pub fn frame(&mut self, ui: &mut Ui, shared: &mut Shared) {
         let whole = ui.whole();
         ui.c.fill_rect(whole, glass::tint(&shared.settings));
-        ui.c.text_left("Set up fans", rect(LEFT, 18.0, 300.0, 24.0), TITLE, TEXT);
+        ui.c.text_left("Set up fans and strips", rect(LEFT, 18.0, 300.0, 24.0), TITLE, TEXT);
         let right = whole.w - LEFT;
         ui.c.text_in(WORDS, LEFT, 52.0, NORMAL, TEXT_SOFT, right - LEFT, 19.0, Fit::Wrap);
 

@@ -18,5 +18,12 @@ that port. Settings, shortcuts and the installed copy then go in that folder, an
 | `src\setup` | Installing, updating and removing |
 | `src\ui` | The windows and everything drawn in them |
 
-Most devices go through OpenRGB. `src\lighting\sc620.rs` talks to the AULA SC620 mouse
-directly, and `skyfall.rs` to Hator Skyfall keyboards.
+Most devices go through OpenRGB. Glowpane talks to these directly, from files in `src\lighting`:
+
+| File | Devices |
+|---|---|
+| `roccat.rs`, `roccat_saved.rs` | Roccat mice |
+| `via.rs` | Keyboards that work with the VIA app |
+| `skyfall.rs` | Hator Skyfall keyboards |
+| `sc620.rs` | The AULA SC620 mouse |
+| `wifi` | WLED, Govee, LIFX and WiZ lights |

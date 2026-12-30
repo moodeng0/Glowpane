@@ -1,5 +1,6 @@
 //! Small helpers for asking Windows about folders, versions, the registry and other programs.
 
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -23,6 +24,10 @@ pub fn folder(id: &GUID) -> PathBuf {
     {
         let folder = test.folder.join(name.1);
         let _ = std::fs::create_dir_all(&folder);
+        return folder;
+    }
+    // Tests can make this folder to act like a PC without OpenRGB.
+    if let Some(folder) = test_mode().map(|test| test.folder.join("Program Files")).filter(|folder| *id == PROGRAM_FILES && folder.exists()) {
         return folder;
     }
     unsafe {
@@ -55,10 +60,12 @@ pub fn explain(problem: &std::io::Error) -> String {
 
 /// For trying out changes without touching your real lights, settings or installed copy. Set GLOWPANE_TEST to a
 /// port number and a folder, such as 6799;C:\somewhere, and run a pretend OpenRGB on that port. Everything
-/// Glowpane would save goes in that folder instead, and in "Software\Glowpane Test" in the registry.
+/// Glowpane would save goes in that folder instead, and in "Software\Glowpane Test" in the registry. After another
+/// semicolon come the addresses of pretend Wi-Fi lights, with commas between them.
 pub struct TestMode {
     pub port: u16,
     pub folder: PathBuf,
+    pub wifi: Vec<Ipv4Addr>,
 }
 
 pub fn test_mode() -> Option<&'static TestMode> {
@@ -66,7 +73,9 @@ pub fn test_mode() -> Option<&'static TestMode> {
     MODE.get_or_init(|| {
         let text = std::env::var("GLOWPANE_TEST").ok()?;
         let (port, folder) = text.split_once(';')?;
-        Some(TestMode { port: port.parse().ok()?, folder: Path::new(folder).to_path_buf() })
+        let (folder, wifi) = folder.split_once(';').unwrap_or((folder, ""));
+        let wifi = wifi.split(',').filter_map(|ip| ip.parse().ok()).collect();
+        Some(TestMode { port: port.parse().ok()?, folder: Path::new(folder).to_path_buf(), wifi })
     })
     .as_ref()
 }

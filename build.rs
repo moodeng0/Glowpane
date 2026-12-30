@@ -23,6 +23,9 @@ fn main() {
         .set_icon("assets/logo.ico")
         .set("ProductName", "Glowpane")
         .set("FileDescription", "Glowpane")
+        .set("CompanyName", "Glowpane")
+        .set("LegalCopyright", "Free and open source (GPL-3.0), github.com/moodeng0/Glowpane")
+        .set("OriginalFilename", "Glowpane.exe")
         .set_manifest(NOTES)
         .compile()
         .expect("couldn't add the icon and version");

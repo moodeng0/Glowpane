@@ -7,7 +7,8 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
 use windows::Win32::Networking::WinHttp::*;
@@ -16,8 +17,7 @@ use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSin
 use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::core::{HSTRING, PCWSTR, w};
 
-use super::installer::NO_WINDOW;
-use super::{Problem, Work};
+use super::{Doing, Problem, Work};
 use crate::system;
 
 struct Part {
@@ -25,9 +25,11 @@ struct Part {
     file_name: &'static str,
     size: u64,
     sha256: &'static str,
-    host: &'static str,
-    path: &'static str,
+    /// Where to download it, as a website and the rest of the address. If one doesn't work, the next one is tried.
+    sources: &'static [Source],
 }
+
+type Source = (&'static str, &'static str);
 
 // OpenRGB can't start without this, and its own installer doesn't include it.
 const RUNTIME: Part = Part {
@@ -35,8 +37,10 @@ const RUNTIME: Part = Part {
     file_name: "vc_redist.x64.exe",
     size: 18_863_624,
     sha256: "9c02c9ed120f671b900e6b9471d890e3b2414117a7e53f4ae2e855466fa2b7c9",
-    host: "download.visualstudio.microsoft.com",
-    path: "/download/pr/78d061c5-9ef3-42ab-98ed-3309d1095dc4/9C02C9ED120F671B900E6B9471D890E3B2414117A7E53F4AE2E855466FA2B7C9/VC_redist.x64.exe",
+    sources: &[(
+        "download.visualstudio.microsoft.com",
+        "/download/pr/78d061c5-9ef3-42ab-98ed-3309d1095dc4/9C02C9ED120F671B900E6B9471D890E3B2414117A7E53F4AE2E855466FA2B7C9/VC_redist.x64.exe",
+    )],
 };
 
 const OPEN_RGB: Part = Part {
@@ -44,8 +48,10 @@ const OPEN_RGB: Part = Part {
     file_name: "OpenRGB.msi",
     size: 23_345_664,
     sha256: "a4ce48a5e1532750ad4f5248424d42f7f2c710775cee88db070ccdb63c549caa",
-    host: "github.com",
-    path: "/CalcProgrammer1/OpenRGB/releases/download/release_1.1/OpenRGB_1.1_Windows_64_8e16de2.msi",
+    sources: &[
+        ("github.com", "/CalcProgrammer1/OpenRGB/releases/download/release_1.1/OpenRGB_1.1_Windows_64_8e16de2.msi"),
+        ("codeberg.org", "/OpenRGB/OpenRGB/releases/download/release_1.1/OpenRGB_1.1_Windows_64_8e16de2.msi"),
+    ],
 };
 
 // Every OpenRGB check that reaches into RAM or the motherboard's internal wiring. Some DDR5 memory has been
@@ -82,6 +88,8 @@ pub fn is_needed() -> bool {
     open_rgb_path().is_none()
 }
 
+const CANT_SAVE: &str = "Couldn't save the download";
+
 fn missing() -> Vec<&'static Part> {
     let windows = system::folder(&system::SYSTEM);
     let has_runtime =
@@ -104,24 +112,20 @@ pub fn install(work: &Work) -> Result<(), Problem> {
         return Ok(());
     }
     let folder = std::env::temp_dir().join(format!("Glowpane-{}", std::process::id()));
-    fs::create_dir_all(&folder)?;
+    fs::create_dir_all(&folder).or_say(CANT_SAVE)?;
     let result = download_and_install(&parts, &folder, work);
     let _ = fs::remove_dir_all(&folder); // if this fails, Windows clears it later
     result
 }
 
-fn download_and_install(parts: &[&Part], folder: &Path, work: &Work) -> Result<(), Problem> {
+fn download_and_install(parts: &[&'static Part], folder: &Path, work: &Work) -> Result<(), Problem> {
     let total: u64 = parts.iter().map(|part| part.size).sum();
     let mut before = 0;
     for part in parts {
         let path = folder.join(part.file_name);
-        let label = format!("Downloading {}…", part.name);
-        let report = |got: u64| (work.report)(&label, 0.9 * (before + got) as f64 / total as f64);
-        download(part, &path, report, work).map_err(|problem| match problem {
-            Trouble::Internet => Problem::new(format!("Couldn't download {}. Check your internet connection and try again.", part.name)),
-            Trouble::Other(problem) => problem,
-        })?;
-        if !is_genuine(&mut File::open(&path)?, part)? {
+        let share = part.size as f64 / total as f64;
+        fetch(part, &path, &work.part(0.9 * before as f64 / total as f64, 0.9 * share), PATIENCE, download)?;
+        if !File::open(&path).and_then(|mut file| is_genuine(&mut file, part)).or_say("Couldn't check the download")? {
             return Err(Problem::new(format!("The download of {} was damaged. Try again.", part.name)));
         }
         before += part.size;
@@ -132,20 +136,63 @@ fn download_and_install(parts: &[&Part], folder: &Path, work: &Work) -> Result<(
     if is_needed() { Err(Problem::new("OpenRGB didn't install. Try again in a minute.")) } else { Ok(()) }
 }
 
-enum Trouble {
-    Internet,
-    Other(Problem),
-}
+/// How long nothing at all may arrive before we give up on a website.
+const PATIENCE: Duration = Duration::from_secs(25);
 
-impl From<windows::core::Error> for Trouble {
-    fn from(_: windows::core::Error) -> Trouble {
-        Trouble::Internet
+/// Why a download didn't work, in a few words.
+type Reason = String;
+
+// Tries every source until one works. Windows can take minutes to notice that a website doesn't answer, so each
+// download gets its own thread. That way you can always cancel, and we can move on to the next one.
+fn fetch(part: &'static Part, to: &Path, work: &Work, patience: Duration, download: Download) -> Result<(), Problem> {
+    let mut reasons = String::new();
+    for (number, source) in part.sources.iter().enumerate() {
+        (work.report)(&format!("Connecting to {}…", source.0), 0.0);
+        let (news, inbox) = channel();
+        let spare = to.with_extension(number.to_string()); // one that got stuck may still be holding its own file
+        let path = spare.clone();
+        std::thread::spawn(move || {
+            let result = download(source, part.size, &path, &|got| news.send(Ok(got)).is_ok());
+            let _ = news.send(Err(result));
+        });
+
+        let mut heard = Instant::now();
+        let result = loop {
+            work.check()?;
+            match inbox.recv_timeout(Duration::from_millis(100)) {
+                Ok(Ok(got)) => {
+                    heard = Instant::now();
+                    let text = format!("Downloading {}… {} of {} MB", part.name, got / 1_000_000, part.size / 1_000_000);
+                    (work.report)(&text, got as f64 / part.size as f64);
+                }
+                Ok(Err(result)) => break result,
+                Err(RecvTimeoutError::Timeout) if heard.elapsed() < patience => {}
+                Err(_) => break Err("no answer".into()),
+            }
+        };
+        match result {
+            Ok(()) => return fs::rename(&spare, to).or_say(CANT_SAVE),
+            Err(reason) => reasons += &format!(" {}: {reason}.", source.0),
+        }
     }
+    Err(Problem::new(format!(
+        "Glowpane is installed, but it couldn't download {}.{reasons} Check the internet connection, and that no antivirus or firewall is blocking Glowpane.",
+        part.name
+    )))
 }
 
-impl From<io::Error> for Trouble {
-    fn from(problem: io::Error) -> Trouble {
-        Trouble::Other(problem.into())
+/// Gets a file that should have this size. It tells how much it has so far, and stops if nobody listens anymore.
+type Download = fn(&Source, u64, &Path, &dyn Fn(u64) -> bool) -> Result<(), Reason>;
+
+// Windows has no words for these, only numbers.
+fn reason(problem: windows::core::Error) -> Reason {
+    match problem.code().0 as u32 & 0xFFFF {
+        12002 => "no answer".into(),
+        12007 => "couldn't find it".into(),
+        12029 => "couldn't connect".into(),
+        12030 => "the connection was cut off".into(),
+        12175 => "couldn't make a secure connection".into(),
+        code => format!("problem {code}"),
     }
 }
 
@@ -153,8 +200,8 @@ impl From<io::Error> for Trouble {
 struct Web(*mut core::ffi::c_void);
 
 impl Web {
-    fn new(handle: *mut core::ffi::c_void) -> Result<Web, Trouble> {
-        if handle.is_null() { Err(Trouble::Internet) } else { Ok(Web(handle)) }
+    fn new(handle: *mut core::ffi::c_void) -> Result<Web, Reason> {
+        if handle.is_null() { Err(reason(windows::core::Error::from_thread())) } else { Ok(Web(handle)) }
     }
 }
 
@@ -166,48 +213,48 @@ impl Drop for Web {
     }
 }
 
-fn download(part: &Part, to: &Path, report: impl Fn(u64), work: &Work) -> Result<(), Trouble> {
+fn download((host, path): &Source, size: u64, to: &Path, report: &dyn Fn(u64) -> bool) -> Result<(), Reason> {
+    let cant_save = |problem: io::Error| format!("couldn't save it ({})", system::explain(&problem));
     unsafe {
         let session = Web::new(WinHttpOpen(w!("Glowpane"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
-        WinHttpSetTimeouts(session.0, 30_000, 30_000, 30_000, 30_000)?; // give up if nothing at all arrives for 30 seconds
-        let connection = Web::new(WinHttpConnect(session.0, &HSTRING::from(part.host), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
+        WinHttpSetTimeouts(session.0, 30_000, 30_000, 30_000, 30_000).map_err(reason)?;
+        // Some networks say they have IPv6 but it leads nowhere. This tries the old way at the same time.
+        let _ = WinHttpSetOption(Some(session.0), WINHTTP_OPTION_IPV6_FAST_FALLBACK, Some(&1u32.to_ne_bytes()));
+        let connection = Web::new(WinHttpConnect(session.0, &HSTRING::from(*host), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
         let request = Web::new(WinHttpOpenRequest(
             connection.0,
             w!("GET"),
-            &HSTRING::from(part.path),
+            &HSTRING::from(*path),
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
             WINHTTP_FLAG_SECURE,
         ))?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
+        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(reason)?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(reason)?;
 
-        let (mut status, mut size) = (0u32, 4u32);
+        let (mut status, mut length) = (0u32, 4u32);
         let what = WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER;
-        WinHttpQueryHeaders(request.0, what, PCWSTR::null(), Some((&raw mut status).cast()), &mut size, std::ptr::null_mut())?;
+        WinHttpQueryHeaders(request.0, what, PCWSTR::null(), Some((&raw mut status).cast()), &mut length, std::ptr::null_mut()).map_err(reason)?;
         if status != 200 {
-            return Err(Trouble::Internet);
+            return Err(format!("it said {status}"));
         }
 
-        let mut file = File::create(to)?;
+        let mut file = File::create(to).map_err(cant_save)?;
         let mut piece = vec![0u8; 64 * 1024];
         let mut got = 0;
         loop {
-            if work.cancel.load(Relaxed) {
-                return Err(Trouble::Other(Problem::Cancelled));
-            }
             let mut count = 0;
-            WinHttpReadData(request.0, piece.as_mut_ptr().cast(), piece.len() as u32, &mut count)?;
+            WinHttpReadData(request.0, piece.as_mut_ptr().cast(), piece.len() as u32, &mut count).map_err(reason)?;
             if count == 0 {
                 return Ok(());
             }
-            file.write_all(&piece[..count as usize])?;
+            file.write_all(&piece[..count as usize]).map_err(cant_save)?;
             got += count as u64;
-            if got > part.size {
-                return Ok(()); // bigger than it should be, so the check afterwards will turn it down
+            // If it's bigger than it should be, the check afterwards will turn it down.
+            if got > size || !report(got) {
+                return Ok(());
             }
-            report(got);
         }
     }
 }
@@ -230,10 +277,15 @@ fn sha256(data: &[u8]) -> String {
 // ---- The part that needs administrator permission. It runs in a second, windowless copy of Glowpane. ----
 
 pub const ADMIN_ARGUMENT: &str = "--install-engine";
+const NO_WINDOW: u32 = 0x0800_0000;
 const FAILED: i32 = -1;
 const NOT_GENUINE: i32 = -2;
 
 fn run_as_admin(folder: &Path) -> Result<(), Problem> {
+    if system::test_mode().is_some() {
+        let pretend = self::folder();
+        return fs::create_dir_all(&pretend).and_then(|_| fs::copy(folder.join(OPEN_RGB.file_name), pretend.join("OpenRGB.exe"))).map(|_| ()).or_say("Couldn't pretend");
+    }
     let program = HSTRING::from(system::this_program().as_path());
     let words = HSTRING::from(format!("{ADMIN_ARGUMENT} \"{}\"", folder.display()));
     let mut info = SHELLEXECUTEINFOW {
@@ -247,11 +299,10 @@ fn run_as_admin(folder: &Path) -> Result<(), Problem> {
     let mut code = 0;
     unsafe {
         if let Err(problem) = ShellExecuteExW(&mut info) {
-            return Err(if problem.code() == ERROR_CANCELLED.to_hresult() {
-                Problem::new("OpenRGB needs your permission to install. Try again and click Yes.")
-            } else {
-                problem.into()
-            });
+            if problem.code() == ERROR_CANCELLED.to_hresult() {
+                return Err(Problem::new("OpenRGB needs your permission to install. Try again and click Yes."));
+            }
+            return Err(problem).or_say("Couldn't start setting up OpenRGB");
         }
         WaitForSingleObject(info.hProcess, INFINITE);
         let _ = GetExitCodeProcess(info.hProcess, &mut code);
@@ -330,16 +381,61 @@ mod tests {
         assert!(checks.values().all(|on| *on == false));
     }
 
+    const PRETEND: Part = Part { name: "a pretend file", file_name: "", size: 4, sha256: "", sources: &[("stuck", ""), ("broken", ""), ("good", "")] };
+
+    fn pretend_download(source: &Source, _: u64, to: &Path, report: &dyn Fn(u64) -> bool) -> Result<(), Reason> {
+        match source.0 {
+            "stuck" => std::thread::sleep(Duration::from_secs(60)),
+            "broken" => return Err("couldn't connect".into()),
+            _ => fs::write(to, "good").unwrap(),
+        }
+        report(4);
+        Ok(())
+    }
+
+    #[test]
+    fn a_website_that_never_answers_is_skipped() {
+        let to = std::env::temp_dir().join(format!("glowpane-fetch-{}.bin", std::process::id()));
+        let said = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let hear = said.clone();
+        let work = Work { report: std::sync::Arc::new(move |text, _| hear.lock().unwrap().push(text.to_string())), cancel: Default::default() };
+        fetch(&PRETEND, &to, &work, Duration::from_millis(200), pretend_download).unwrap();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "good");
+        fs::remove_file(to).unwrap();
+        assert_eq!(said.lock().unwrap()[..3], ["Connecting to stuck…", "Connecting to broken…", "Connecting to good…"]);
+    }
+
+    #[test]
+    fn it_says_why_every_website_failed_and_cancel_always_works() {
+        const NONE_WORK: Part = Part { sources: &[("stuck", ""), ("broken", "")], ..PRETEND };
+        let work = Work { report: std::sync::Arc::new(|_, _| {}), cancel: Default::default() };
+        let to = std::env::temp_dir().join("glowpane-never");
+        let Err(Problem::Failed(text)) = fetch(&NONE_WORK, &to, &work, Duration::from_millis(200), pretend_download) else { panic!() };
+        assert!(text.contains("stuck: no answer. broken: couldn't connect."), "{text}");
+
+        let cancel = work.cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        assert_eq!(fetch(&NONE_WORK, &to, &work, PATIENCE, pretend_download), Err(Problem::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
     // Uses the internet, so it only runs when asked: cargo test -- --ignored
     #[test]
     #[ignore]
-    fn both_downloads_still_exist_and_are_genuine() {
-        let work = Work { report: std::sync::Arc::new(|_, _| {}), cancel: Default::default() };
+    fn every_download_still_exists_and_is_genuine() {
         for part in [&RUNTIME, &OPEN_RGB] {
-            let to = std::env::temp_dir().join(format!("glowpane-test-{}", part.file_name));
-            assert!(download(part, &to, |_| {}, &work).is_ok(), "{}", part.name);
-            assert!(is_genuine(&mut File::open(&to).unwrap(), part).unwrap(), "{}", part.name);
-            fs::remove_file(to).unwrap();
+            for source in part.sources {
+                let to = std::env::temp_dir().join(format!("glowpane-test-{}-{}", source.0, part.file_name));
+                assert_eq!(download(source, part.size, &to, &|_| true), Ok(()), "{}", source.0);
+                assert!(is_genuine(&mut File::open(&to).unwrap(), part).unwrap(), "{}", source.0);
+                fs::remove_file(to).unwrap();
+            }
         }
+        let nowhere = ("glowpane.invalid", "/");
+        assert_eq!(download(&nowhere, 1, &std::env::temp_dir().join("glowpane-nowhere"), &|_| true), Err("couldn't find it".into()));
     }
 }

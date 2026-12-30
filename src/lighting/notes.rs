@@ -34,8 +34,8 @@ pub fn note(text: String) {
 
 /// Lighting apps that may be talking to the same devices.
 fn other_apps() -> Vec<String> {
-    const NAMES: [&str; 12] =
-        ["hator", "synchub", "iot_driver", "aula", "sc620", "signalrgb", "icue", "openrgb", "armoury", "lightingservice", "razer", "lghub"];
+    const NAMES: [&str; 13] =
+        ["swarm", "hator", "synchub", "iot_driver", "aula", "sc620", "signalrgb", "icue", "openrgb", "armoury", "lightingservice", "razer", "lghub"];
     let mut found = vec![];
     unsafe {
         let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return found };
