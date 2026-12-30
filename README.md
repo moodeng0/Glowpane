@@ -6,18 +6,12 @@
 
 **One glass window for all your RGB, even when it comes from different brands.**
 
-<a href="https://github.com/c0hpopo/Glowpane/releases/latest"><img src="https://img.shields.io/badge/release-0.6.1-FF6B4A?style=for-the-badge&labelColor=17151A" alt="Release 0.6.1"></a>
-<img src="https://img.shields.io/badge/built_with-C%23-17151A?style=for-the-badge&labelColor=17151A&logo=dotnet&logoColor=white" alt="Built with C#">
 
 <img src="https://img.shields.io/badge/Windows-11-0078D6" alt="Windows 11">
 <img src="https://img.shields.io/badge/made_with-.NET_10-512BD4" alt="Made with .NET 10">
 <img src="https://img.shields.io/badge/license-GPL--3.0-2E7D32" alt="GPL-3.0 license">
 
-**[Download](https://github.com/c0hpopo/Glowpane/releases/latest)** ·
-[Features](#features) ·
-[Supported devices](#supported-devices) ·
-[Install](#install) ·
-[Build from source](#build-from-source) ·
+**[Download](https://github.com/c0hpopo/Glowpane/releases/latest)** |
 [Report a bug](https://github.com/c0hpopo/Glowpane/issues/new)
 
 <img src="docs/glowpane.png" alt="Two Glowpane windows lighting a keyboard, mouse, fans and memory, one with the Ocean scene and one with Sunset">
@@ -82,3 +76,6 @@ If Glowpane is already running, exit it from the tray first.
 Glowpane is free software under the [GPL-3.0 license](LICENSE). You can use, change and share it. If you share your own version, share its code under the same license.
 
 Glowpane controls your lights through [OpenRGB](https://openrgb.org), a separate free program that the installer downloads for you. Glowpane isn't affiliated with OpenRGB or with any of the brands mentioned here.
+
+<a href="https://github.com/c0hpopo/Glowpane/releases/latest"><img src="https://img.shields.io/badge/release-0.6.1-FF6B4A?style=for-the-badge&labelColor=17151A" alt="Release 0.6.1"></a>
+<img src="https://img.shields.io/badge/built_with-C%23-17151A?style=for-the-badge&labelColor=17151A&logo=dotnet&logoColor=white" alt="Built with C#">
