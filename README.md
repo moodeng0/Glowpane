@@ -51,7 +51,8 @@ Made for Windows 11 (64-bit). Windows 10 should work too, but hasn't been tested
 
 > [!NOTE]
 > Windows may say "Windows protected your PC". That's because Glowpane isn't signed with a paid certificate yet. If you downloaded it from this page, click **More info**, then **Run anyway**.
-
+> https://www.virustotal.com/gui/file/160de6f8deaad789dee4de442776d190b376e1e8b710c7cae35f768b08489dfd
+0 FLAGs
 To remove it, go to Windows **Settings > Apps**.
 
 ## Privacy
