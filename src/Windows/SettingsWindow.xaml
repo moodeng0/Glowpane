@@ -1,0 +1,93 @@
+<Window x:Class="Glowpane.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Glowpane"
+        Title="Glowpane settings" Width="460" SizeToContent="Height" ResizeMode="NoResize" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner" Background="Transparent"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13"
+        Foreground="{StaticResource Text}" UseLayoutRounding="True">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="52" GlassFrameThickness="-1" UseAeroCaptionButtons="False"
+                      ResizeBorderThickness="0" CornerRadius="0"/>
+    </WindowChrome.WindowChrome>
+    <Window.Resources>
+        <Style TargetType="CheckBox" BasedOn="{StaticResource GlassCheckBox}">
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+        <Style x:Key="Label" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextSoft}"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid x:Name="Root">
+        <StackPanel Margin="24,18,24,22">
+            <TextBlock Text="Settings" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,20"/>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="120"/>
+                    <ColumnDefinition/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <TextBlock Text="Startup" Style="{StaticResource Label}"/>
+                <StackPanel Grid.Column="1" Margin="0,0,0,6">
+                    <CheckBox x:Name="StartBox" Content="Start with Windows" Checked="Start_Changed" Unchecked="Start_Changed"/>
+                    <CheckBox x:Name="HiddenBox" Content="Start hidden in the tray" Checked="Option_Changed" Unchecked="Option_Changed" Margin="25,0,0,10"/>
+                </StackPanel>
+
+                <TextBlock Grid.Row="1" Text="Closing" Style="{StaticResource Label}"/>
+                <StackPanel Grid.Row="1" Grid.Column="1" Margin="0,0,0,6">
+                    <CheckBox x:Name="KeepRunningBox" Content="Minimize to the tray when closed" Checked="Option_Changed" Unchecked="Option_Changed"/>
+                    <CheckBox x:Name="OffOnExitBox" Content="Turn lights off when I exit" Checked="Option_Changed" Unchecked="Option_Changed"/>
+                </StackPanel>
+
+                <TextBlock Grid.Row="2" Text="Lighting" Style="{StaticResource Label}"/>
+                <StackPanel Grid.Row="2" Grid.Column="1" Margin="0,0,0,8">
+                    <CheckBox x:Name="RestoreBox" Content="Bring back my lighting when it starts" Checked="Option_Changed" Unchecked="Option_Changed"/>
+                    <CheckBox x:Name="FadeBox" Content="Fade when the lighting changes" Checked="Option_Changed" Unchecked="Option_Changed"/>
+                    <CheckBox x:Name="LockBox" Content="Turn lights off while the PC is locked" Checked="Option_Changed" Unchecked="Option_Changed"/>
+                </StackPanel>
+
+                <TextBlock Grid.Row="3" Text="Look" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0,0,0,10"/>
+                <Border Grid.Row="3" Grid.Column="1" Height="32" CornerRadius="7" Background="#40000000" Padding="2" Margin="0,0,0,10">
+                    <UniformGrid Columns="2">
+                        <RadioButton x:Name="GlassChoice" Content="Glass" Style="{StaticResource Segment}" Checked="Look_Changed"/>
+                        <RadioButton x:Name="SolidChoice" Content="Solid" Style="{StaticResource Segment}" Checked="Look_Changed"/>
+                    </UniformGrid>
+                </Border>
+
+                <TextBlock Grid.Row="4" Text="Transparency" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0,0,0,10"/>
+                <DockPanel Grid.Row="4" Grid.Column="1" Margin="0,0,0,10">
+                    <TextBlock x:Name="TransparencyText" DockPanel.Dock="Right" Width="44" TextAlignment="Right" VerticalAlignment="Center"/>
+                    <local:SmoothSlider x:Name="TransparencySlider" Maximum="100" LargeChange="10" SmallChange="1"
+                                        ValueChanged="Transparency_ValueChanged" AutomationProperties.Name="Transparency"/>
+                </DockPanel>
+
+                <CheckBox x:Name="GlowBox" Grid.Row="5" Grid.Column="1" Content="Ambient light behind the window" Checked="Look_Changed" Unchecked="Look_Changed" Margin="0,0,0,16"/>
+
+                <TextBlock Grid.Row="6" Text="Pictures" Style="{StaticResource Label}"/>
+                <StackPanel Grid.Row="6" Grid.Column="1">
+                    <CheckBox x:Name="SpinBox" Content="Spin the fans" Checked="Option_Changed" Unchecked="Option_Changed"/>
+                    <CheckBox x:Name="PopBox" Content="Pop out when I point at a device" Checked="Option_Changed" Unchecked="Option_Changed"/>
+                    <CheckBox x:Name="InputBox" Content="Show my key presses and clicks" Checked="Option_Changed" Unchecked="Option_Changed"
+                              ToolTip="Only while Glowpane is the window in front. Nothing is saved."/>
+                </StackPanel>
+            </Grid>
+
+            <DockPanel Margin="0,14,0,0" LastChildFill="False">
+                <Button Content="Reset" Style="{StaticResource GlassButton}" Click="Reset_Click"/>
+                <Button Content="Exit Glowpane" Style="{StaticResource GlassButton}" Margin="8,0,0,0" Click="Exit_Click"/>
+                <Button Content="Close" DockPanel.Dock="Right" Style="{StaticResource GlassButton}" IsCancel="True" Click="Close_Click"/>
+            </DockPanel>
+        </StackPanel>
+    </Grid>
+</Window>

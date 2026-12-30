@@ -1,0 +1,11 @@
+# Made by building, so they don't belong in the source code
+bin/
+obj/
+
+# The finished installer. It's too big for the code page, so it goes under Releases instead.
+Release/
+
+# Editor files
+.vs/
+.vscode/
+*.user

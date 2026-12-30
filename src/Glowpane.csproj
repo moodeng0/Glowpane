@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>Assets\logo.ico</ApplicationIcon>
+    <Version>0.5.1</Version>
+  </PropertyGroup>
+
+  <!-- "dotnet publish src -c Release" packs everything, including .NET, into one file: Release\GlowpaneSetup.exe -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <!-- Compressing would halve the download, but then Glowpane uses more than twice the memory all day -->
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <Target Name="MakeSetup" AfterTargets="Publish">
+    <Copy SourceFiles="$(PublishDir)Glowpane.exe" DestinationFiles="$(MSBuildProjectDirectory)\..\Release\GlowpaneSetup.exe" />
+  </Target>
+
+  <ItemGroup>
+    <!-- Windows Forms is only used for the tray icon, so keep its names out of every other file -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <Resource Include="Assets\logo.ico" />
+    <Resource Include="Assets\logo.png" />
+  </ItemGroup>
+
+</Project>

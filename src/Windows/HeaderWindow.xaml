@@ -1,0 +1,28 @@
+<Window x:Class="Glowpane.HeaderWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Set up fans" Width="460" SizeToContent="Height" ResizeMode="NoResize" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner" Background="Transparent"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13"
+        Foreground="{StaticResource Text}" UseLayoutRounding="True">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="52" GlassFrameThickness="-1" UseAeroCaptionButtons="False"
+                      ResizeBorderThickness="0" CornerRadius="0"/>
+    </WindowChrome.WindowChrome>
+
+    <Grid x:Name="Root">
+        <StackPanel Margin="24,18,24,22">
+            <TextBlock Text="Set up fans" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,10"/>
+            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource TextSoft}" Margin="0,0,0,16" LineHeight="19"
+                       Text="Fans and light strips plug into headers on your motherboard, which can't tell how many lights are connected. If you don't know either, use 60. Too many is fine, but with too few some lights stay dark."/>
+
+            <!-- One row per header, added by HeaderWindow.xaml.cs -->
+            <StackPanel x:Name="Rows"/>
+
+            <DockPanel Margin="0,12,0,0" LastChildFill="False">
+                <Button Content="Use 60 for all" Style="{StaticResource GlassButton}" Click="UseSixty_Click"/>
+                <Button Content="Done" DockPanel.Dock="Right" Style="{StaticResource GlassButton}" IsCancel="True" Click="Done_Click"/>
+            </DockPanel>
+        </StackPanel>
+    </Grid>
+</Window>
