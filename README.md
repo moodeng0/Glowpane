@@ -6,7 +6,7 @@
 
 **One glass window for all your RGB, even when it comes from different brands.**
 
-<a href="https://github.com/c0hpopo/Glowpane/releases/latest"><img src="https://img.shields.io/badge/release-0.5.1-FF6B4A?style=for-the-badge&labelColor=17151A" alt="Release 0.5.1"></a>
+<a href="https://github.com/c0hpopo/Glowpane/releases/latest"><img src="https://img.shields.io/badge/release-0.6.1-FF6B4A?style=for-the-badge&labelColor=17151A" alt="Release 0.6.1"></a>
 <img src="https://img.shields.io/badge/built_with-C%23-17151A?style=for-the-badge&labelColor=17151A&logo=dotnet&logoColor=white" alt="Built with C#">
 
 <img src="https://img.shields.io/badge/Windows-11-0078D6" alt="Windows 11">
