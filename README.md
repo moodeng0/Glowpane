@@ -11,8 +11,8 @@
 <img src="https://img.shields.io/badge/made_with-.NET_10-512BD4" alt="Made with .NET 10">
 <img src="https://img.shields.io/badge/license-GPL--3.0-2E7D32" alt="GPL-3.0 license">
 
-**[Download](https://github.com/c0hpopo/Glowpane/releases/latest)** |
-[Report a bug](https://github.com/c0hpopo/Glowpane/issues/new)
+**[Download](https://github.com/moodeng0/Glowpane/releases/latest)** |
+[Report a bug](https://github.com/moodeng0/Glowpane/issues/new)
 
 <img src="docs/glowpane.png" alt="Two Glowpane windows lighting a keyboard, mouse, fans and memory, one with the Ocean scene and one with Sunset">
 
@@ -39,14 +39,14 @@ There are no ads, no tracking and nothing to sign up for, and your settings stay
 
 Glowpane can find many keyboards, mice, headsets, mouse pads, light strips, fans, motherboards and graphics cards. To check yours, open Glowpane: it only shows devices it has found on your PC.
 
-Glowpane is new. So far it has been tested on real Corsair, Glorious and ASUS hardware. If something of yours is missing or acts up, please [report it](https://github.com/c0hpopo/Glowpane/issues/new) and say which device it is.
+Glowpane is new. So far it has been tested on real Corsair, Glorious and ASUS hardware. If something of yours is missing or acts up, please [report it](https://github.com/moodeng0/Glowpane/issues/new) and say which device it is.
 
 ## Install
 
 Made for Windows 11 (64-bit). Windows 10 should work too, but hasn't been tested.
 
 1. Close other lighting apps, like SignalRGB, iCUE or Armoury Crate. They fight Glowpane over your lights.
-2. Download **GlowpaneSetup.exe** from the [latest release](https://github.com/c0hpopo/Glowpane/releases/latest) and open it.
+2. Download **GlowpaneSetup.exe** from the [latest release](https://github.com/moodeng0/Glowpane/releases/latest) and open it.
 3. Leave **Everything** selected and click **Install**. Windows asks for permission once.
 
 > [!NOTE]
@@ -78,5 +78,5 @@ Glowpane is free software under the [GPL-3.0 license](LICENSE). You can use, cha
 
 Glowpane controls your lights through [OpenRGB](https://openrgb.org), a separate free program that the installer downloads for you. Glowpane isn't affiliated with OpenRGB or with any of the brands mentioned here.
 
-<a href="https://github.com/c0hpopo/Glowpane/releases/latest"><img src="https://img.shields.io/badge/release-0.6.1-FF6B4A?style=for-the-badge&labelColor=17151A" alt="Release 0.6.1"></a>
+<a href="https://github.com/moodeng0/Glowpane/releases/latest"><img src="https://img.shields.io/badge/release-0.6.1-FF6B4A?style=for-the-badge&labelColor=17151A" alt="Release 0.6.1"></a>
 <img src="https://img.shields.io/badge/built_with-C%23-17151A?style=for-the-badge&labelColor=17151A&logo=dotnet&logoColor=white" alt="Built with C#">
