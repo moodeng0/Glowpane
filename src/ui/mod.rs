@@ -14,5 +14,6 @@ pub mod settings_window;
 pub mod setup_window;
 pub mod surface;
 pub mod tray;
+pub mod update_card;
 pub mod widgets;
 pub mod window;

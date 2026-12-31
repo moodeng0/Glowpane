@@ -29,7 +29,7 @@ pub fn learn(ip: Ipv4Addr, answer: &[u8]) -> Option<Light> {
         Some(answer["result"]["moduleName"].as_str()?.to_uppercase())
     })?;
     // WiZ also makes white bulbs and plugs, which can't do colors.
-    model.contains("RGB").then(|| Light { brand: Brand::Wiz, ip, id, name: "WiZ light".into(), positions: vec![(0.5, 0.5)], port: PORT })
+    model.contains("RGB").then(|| Light { id, name: "WiZ light".into(), port: PORT, ..Light::new(Brand::Wiz, ip) })
 }
 
 struct Bulb {

@@ -18,8 +18,9 @@ use crate::lighting::device::Device;
 use crate::lighting::effects::Look;
 use crate::lighting::engine::{Engine, News};
 use crate::lighting::notes;
-use crate::settings::Settings;
+use crate::settings::{Settings, Updates};
 use crate::setup::signals::{self, Heard, Signal};
+use crate::setup::updates::{self, Lookout, Update};
 use crate::setup::{Problem, Work, engine_setup, installer};
 use crate::system;
 use crate::ui::canvas::Tools;
@@ -28,6 +29,7 @@ use crate::ui::main_window::{self, MainWindow};
 use crate::ui::settings_window::{self, SettingsWindow};
 use crate::ui::setup_window::{self, SetupWindow};
 use crate::ui::tray::{Choice, Host, Tray, WAKE_UP};
+use crate::ui::update_card::{self, Step, UpdateCard};
 use crate::ui::window::{Event, Plan, Window, icon, take_events};
 use crate::ui::{glass, widgets::Ui};
 
@@ -38,6 +40,10 @@ pub enum Letter {
     /// How far along setup is, from 0 to 1.
     Progress(String, f64),
     Done(std::result::Result<(), Problem>),
+    NewVersion(Update),
+    /// How far along getting it is, from 0 to 1.
+    UpdateProgress(f64),
+    UpdateFailed(Problem),
 }
 
 #[derive(Clone)]
@@ -76,6 +82,10 @@ pub enum Action {
     ApplySettings,
     ShowDeviceReport,
     GetOpenRgb,
+    ShowUpdateCard,
+    CloseUpdateCard,
+    ShowWhatsNew(String),
+    Update,
 }
 
 pub struct Shared {
@@ -108,10 +118,17 @@ struct Main {
     window: Window,
     view: MainWindow,
     dialog: Option<(Window, Dialog)>,
+    update_card: Option<(Window, UpdateCard)>,
     shared: Shared,
     tray: Option<Tray>,
     lights_off_by_tray: bool,
     is_locked: bool,
+    /// Looks for new versions. Only the installed copy has one.
+    lookout: Option<Lookout>,
+    update: Option<Update>,
+    is_updating: bool,
+    /// One try each time a new version is found, so a problem doesn't make it try over and over.
+    may_update_by_itself: bool,
 }
 
 struct Setup {
@@ -131,6 +148,7 @@ struct App {
     tools: Option<Rc<Tools>>,
     clock: Clock,
     dialog_clock: Clock,
+    card_clock: Clock,
     is_done: bool,
 }
 
@@ -144,6 +162,9 @@ struct Clock {
 impl Clock {
     fn new() -> Clock {
         Clock { last: Instant::now(), next: Some(Instant::now()) }
+    }
+    fn asleep() -> Clock {
+        Clock { last: Instant::now(), next: None }
     }
     fn now(&mut self) {
         self.next = Some(Instant::now());
@@ -173,7 +194,18 @@ pub fn keep_going() {
     });
 }
 
-pub fn run_app(started_by_windows: bool) -> Result<()> {
+/// How the app was started.
+pub struct Start {
+    pub by_windows: bool,
+    /// This is a new version that takes the place of the one that's running.
+    pub is_updated: bool,
+    pub is_hidden: bool,
+}
+
+pub fn run_app(start: Start) -> Result<()> {
+    if start.is_updated && installer::take_over().is_err() {
+        return Ok(()); // the old one notices, and goes back to how it was
+    }
     let open = match signals::listen(signals::OPEN) {
         Heard::Listening(signal) => signal,
         Heard::ToldTheOther => return Ok(()),
@@ -194,6 +226,7 @@ pub fn run_app(started_by_windows: bool) -> Result<()> {
         smallest: Some(main_window::SMALLEST),
         caption: main_window::TITLE_BAR,
         owner: None,
+        is_message: false,
     })?;
     glass::apply(window.handle, &settings);
 
@@ -201,14 +234,32 @@ pub fn run_app(started_by_windows: bool) -> Result<()> {
     let tell = courier.clone();
     let engine = Engine::start(port, settings.looks_to_restore(), settings.fade_lights, move |news| tell.send(Letter::Lights(news)));
     engine.set_wifi(settings.find_wifi_lights);
-    let starts_hidden = started_by_windows && settings.start_hidden;
+    let starts_hidden = start.is_hidden || (start.by_windows && settings.start_hidden);
+    let tell = courier.clone();
+    let lookout = installer::is_installed_copy().then(|| Lookout::start(settings.updates != Updates::Off, move |update| tell.send(Letter::NewVersion(update))));
     let shared = Shared { settings, engine, actions: vec![], is_maximized: false };
     let tray = system::test_mode().is_none().then(|| Tray::new(&host));
     let view = MainWindow::new(&shared);
     if !starts_hidden {
         window.open();
     }
-    let main = Main { window, view, dialog: None, shared, tray, lights_off_by_tray: false, is_locked: false };
+    let mut main = Main {
+        window,
+        view,
+        dialog: None,
+        update_card: None,
+        shared,
+        tray,
+        lights_off_by_tray: false,
+        is_locked: false,
+        lookout,
+        update: None,
+        is_updating: false,
+        may_update_by_itself: false,
+    };
+    if start.is_updated {
+        main.open_update_card(system::VERSION, Step::Finished);
+    }
     run(App::new(Stage::Main(Box::new(main)), courier, host), vec![open, close])
 }
 
@@ -220,7 +271,7 @@ pub fn run_setup(is_removing: bool) -> Result<()> {
     let host = Host::new()?;
     let courier = Courier::new(&host);
     let view = SetupWindow::new(is_removing, courier.clone());
-    let window = Window::new(Plan { title: view.title(), size: setup_window::SIZE, smallest: None, caption: setup_window::TITLE_BAR, owner: None })?;
+    let window = Window::new(Plan { title: view.title(), size: setup_window::SIZE, smallest: None, caption: setup_window::TITLE_BAR, owner: None, is_message: false })?;
     glass::apply(window.handle, &Settings::default());
     window.open();
     run(App::new(Stage::Setup(Box::new(Setup { window, view })), courier, host), vec![open])
@@ -275,11 +326,11 @@ fn run(app: App, signals: Vec<Signal>) -> Result<()> {
 
 impl App {
     fn new(stage: Stage, courier: Courier, host: Host) -> App {
-        App { stage, courier, host, tools: None, clock: Clock::new(), dialog_clock: Clock::new(), is_done: false }
+        App { stage, courier, host, tools: None, clock: Clock::new(), dialog_clock: Clock::new(), card_clock: Clock::new(), is_done: false }
     }
 
     fn next_frame(&self) -> Option<Instant> {
-        self.clock.next.into_iter().chain(self.dialog_clock.next).min()
+        [self.clock.next, self.dialog_clock.next, self.card_clock.next].into_iter().flatten().min()
     }
 
     // Another copy of Glowpane called. 0 means "show your window" and 1 means "close".
@@ -327,6 +378,11 @@ impl App {
             Stage::Main(main) => {
                 main.view.input.notice(&event);
                 let is_main = to == main.window.handle;
+                if let Some((card, _)) = main.update_card.as_mut().filter(|(card, _)| to == card.handle) {
+                    card.inbox.push_back(event);
+                    self.card_clock.now();
+                    return;
+                }
                 let window = match &mut main.dialog {
                     _ if is_main => &mut main.window,
                     Some((window, _)) if to == window.handle => window,
@@ -346,6 +402,9 @@ impl App {
                     self.dialog_clock.now();
                 } else if is_urgent || self.clock.next.is_none() {
                     self.clock.now();
+                }
+                if is_main && !main.window.is_active {
+                    main.update_by_itself(&self.courier);
                 }
             }
         }
@@ -401,15 +460,35 @@ impl App {
             }
             (Stage::Setup(setup), Letter::Progress(text, done)) => setup.view.show_progress(text, done),
             (Stage::Setup(setup), Letter::Done(result)) => setup.view.finish(result),
-            (Stage::Setup(_), Letter::Lights(_)) => {}
+            (Stage::Main(main), Letter::NewVersion(update)) => {
+                main.hear_about(update, &self.courier);
+                self.card_clock.now();
+                self.clock.now();
+            }
+            (Stage::Main(main), Letter::UpdateProgress(done)) => {
+                if let Some((_, card)) = &mut main.update_card {
+                    card.show(Step::Working(done));
+                    self.card_clock.now();
+                }
+            }
+            (Stage::Main(main), Letter::UpdateFailed(Problem::Failed(why))) => {
+                main.is_updating = false;
+                // If it was updating by itself, it tries again another time without bothering you.
+                if let Some((_, card)) = &mut main.update_card {
+                    card.show(Step::Failed(why));
+                    self.card_clock.now();
+                }
+            }
+            (Stage::Main(main), Letter::UpdateFailed(Problem::Cancelled)) => main.is_updating = false,
+            (Stage::Setup(_), _) => {}
         }
     }
 
     // ---- Frames ----
 
     fn draw(&mut self) {
-        let (window, dialog) = match &mut self.stage {
-            Stage::Main(main) => (&mut main.window, main.dialog.is_some()),
+        let (window, has_others) = match &mut self.stage {
+            Stage::Main(main) => (&mut main.window, main.dialog.is_some() || main.update_card.is_some()),
             Stage::Setup(setup) => (&mut setup.window, false),
         };
         if !window.is_shown() {
@@ -417,9 +496,10 @@ impl App {
             window.forget_surface();
             window.inbox.clear();
             self.clock.next = None;
-            if !dialog {
+            if !has_others {
                 self.tools = None;
                 self.dialog_clock.next = None;
+                self.card_clock.next = None;
                 return;
             }
         }
@@ -473,6 +553,17 @@ impl App {
             // One more frame after something happened, so the window shows what changed.
             self.dialog_clock.next = if more || had_events { Some(Instant::now()) } else { window.memory.wake };
         }
+
+        if self.card_clock.is_due()
+            && let Stage::Main(main) = &mut self.stage
+        {
+            self.card_clock.next = main.update_card.as_mut().and_then(|(window, card)| {
+                let seconds = self.card_clock.tick();
+                let had_events = !window.inbox.is_empty();
+                let more = window.frame(tools, seconds, |ui| card.frame(ui, &mut main.shared));
+                if more || had_events { Some(Instant::now()) } else { window.memory.wake }
+            });
+        }
     }
 
     // ---- Doing what the buttons asked for ----
@@ -484,7 +575,10 @@ impl App {
             match action {
                 Action::Minimize => main.window.minimize(),
                 Action::Maximize => main.window.maximize_or_restore(),
-                Action::Close if main.shared.settings.keep_running_when_closed => main.hide_to_tray(),
+                Action::Close if main.shared.settings.keep_running_when_closed => {
+                    main.hide_to_tray();
+                    main.update_by_itself(&self.courier);
+                }
                 Action::Close | Action::Quit => self.quit(),
                 Action::OpenSettings => {
                     main.open_dialog("Glowpane settings", settings_window::SIZE, Dialog::Settings(SettingsWindow::new()));
@@ -508,6 +602,25 @@ impl App {
                         Err(problem) => say(&format!("Glowpane couldn't save the report: {}", system::explain(&problem))),
                     }
                 }
+                Action::ShowUpdateCard => {
+                    if let Some(version) = main.update.as_ref().map(|update| update.version.clone()) {
+                        main.open_update_card(&version, Step::Asking);
+                        self.card_clock = Clock::new();
+                    }
+                }
+                Action::CloseUpdateCard => {
+                    main.update_card = None;
+                    self.card_clock = Clock::asleep();
+                }
+                Action::ShowWhatsNew(version) => {
+                    if system::test_mode().is_none() {
+                        start_program(Path::new(&updates::page_about(&version)), "");
+                    }
+                }
+                Action::Update => {
+                    main.start_updating(&self.courier);
+                    self.card_clock.now();
+                }
                 Action::GetOpenRgb => {
                     let courier = self.courier.clone();
                     std::thread::spawn(move || {
@@ -530,8 +643,10 @@ impl App {
         self.is_done = true;
         if let Stage::Main(main) = &mut self.stage {
             main.close_dialog();
+            main.update_card = None;
             main.window.hide();
-            main.shared.engine.stop(main.shared.settings.lights_off_on_exit);
+            // During an update the lights stay on, because the new version takes over right away.
+            main.shared.engine.stop(main.shared.settings.lights_off_on_exit && !main.is_updating);
         }
     }
 }
@@ -541,7 +656,7 @@ impl Main {
         if self.dialog.is_some() {
             return;
         }
-        let plan = Plan { title, size, smallest: None, caption: main_window::TITLE_BAR, owner: Some(self.window.handle) };
+        let plan = Plan { title, size, smallest: None, caption: main_window::TITLE_BAR, owner: Some(self.window.handle), is_message: false };
         if let Ok(window) = Window::new(plan) {
             glass::apply(window.handle, &self.shared.settings);
             self.window.set_enabled(false); // the main window waits until this one is closed
@@ -555,6 +670,57 @@ impl Main {
             self.window.set_enabled(true); // before closing, or Windows brings some other app to the front
             drop(window);
         }
+    }
+
+    // ---- New versions ----
+
+    fn hear_about(&mut self, update: Update, courier: &Courier) {
+        if self.is_updating {
+            return;
+        }
+        self.view.new_version = Some(update.version.clone());
+        let is_new_to_you = self.shared.settings.said_later_to != update.version;
+        let version = update.version.clone();
+        self.update = Some(update);
+        self.may_update_by_itself = true;
+        match self.shared.settings.updates {
+            Updates::Ask if is_new_to_you && self.update_card.is_none() => self.open_update_card(&version, Step::Asking),
+            Updates::Automatic => self.update_by_itself(courier),
+            _ => {}
+        }
+    }
+
+    fn open_update_card(&mut self, version: &str, step: Step) {
+        let plan = Plan { title: "Glowpane update", size: update_card::SIZE, smallest: None, caption: 0.0, owner: None, is_message: true };
+        if self.update_card.is_none()
+            && let Ok(window) = Window::new(plan)
+        {
+            glass::apply(window.handle, &self.shared.settings);
+            window.open();
+            self.update_card = Some((window, UpdateCard::new(version.to_string(), step)));
+        }
+    }
+
+    // Only if you asked for that, and never while you're using the window.
+    fn update_by_itself(&mut self, courier: &Courier) {
+        let is_in_use = self.window.is_shown() && self.window.is_active || self.dialog.is_some() || self.update_card.is_some();
+        if self.shared.settings.updates == Updates::Automatic && !is_in_use && std::mem::take(&mut self.may_update_by_itself) {
+            self.start_updating(courier);
+        }
+    }
+
+    fn start_updating(&mut self, courier: &Courier) {
+        let Some(update) = self.update.clone().filter(|_| !self.is_updating) else { return };
+        self.is_updating = true;
+        if let Some((_, card)) = &mut self.update_card {
+            card.show(Step::Working(0.0));
+        }
+        let (courier, is_hidden) = (courier.clone(), !self.window.is_shown());
+        std::thread::spawn(move || {
+            let report = courier.clone();
+            let work = Work { report: Arc::new(move |_, done| report.send(Letter::UpdateProgress(done))), cancel: Arc::default() };
+            courier.send(Letter::UpdateFailed(updates::install(&update, is_hidden, &work)));
+        });
     }
 
     fn hide_to_tray(&mut self) {
@@ -575,6 +741,9 @@ impl Main {
         self.shared.engine.set_fade_in(settings.fade_lights);
         self.shared.engine.set_wifi(settings.find_wifi_lights);
         self.shared.engine.set_saved(settings.looks_to_restore());
+        if let Some(lookout) = &self.lookout {
+            lookout.set_on(settings.updates != Updates::Off);
+        }
         glass::apply(self.window.handle, settings);
         if let Some((window, _)) = &self.dialog {
             glass::apply(window.handle, settings);

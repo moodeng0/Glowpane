@@ -3,6 +3,8 @@
 pub mod engine_setup;
 pub mod installer;
 pub mod signals;
+pub mod updates;
+pub mod web;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -21,6 +23,14 @@ pub enum Problem {
 impl Problem {
     pub fn new(text: impl Into<String>) -> Problem {
         Problem::Failed(text.into())
+    }
+
+    /// Puts something in front of the message.
+    pub fn with(self, before: &str) -> Problem {
+        match self {
+            Problem::Failed(text) => Problem::Failed(format!("{before} {text}")),
+            Problem::Cancelled => Problem::Cancelled,
+        }
     }
 }
 

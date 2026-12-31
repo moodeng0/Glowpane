@@ -13,4 +13,4 @@ pub mod skyfall;
 mod stream;
 mod usb;
 mod via;
-mod wifi;
+pub mod wifi;

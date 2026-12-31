@@ -31,12 +31,11 @@ pub fn learn(ip: Ipv4Addr, answer: &[u8]) -> Option<Light> {
     let model = tidy(data["sku"].as_str().filter(|_| answer["msg"]["cmd"] == "scan")?);
     let parts = PARTS.iter().find(|(own, _)| *own == model).map_or(1, |(_, parts)| *parts);
     Some(Light {
-        brand: Brand::Govee,
-        ip,
         id: data["device"].as_str().filter(|id| !id.is_empty()).map_or(ip.to_string(), tidy),
         name: format!("Govee {model}"),
         positions: stream::in_a_line(parts),
         port: 4003,
+        ..Light::new(Brand::Govee, ip)
     })
 }
 

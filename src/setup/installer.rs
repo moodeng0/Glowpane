@@ -1,6 +1,7 @@
 //! Puts Glowpane on this PC, and takes it off again. The installer and the app are the same file: a downloaded
 //! copy shows the installer, and the installed copy runs the app.
 
+use std::convert::Infallible;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::windows::process::CommandExt;
@@ -17,6 +18,9 @@ use crate::settings;
 use crate::system::{self, registry};
 
 pub const REMOVE_ARGUMENT: &str = "--uninstall";
+/// Passed to a new version when it takes the place of an old one.
+pub const UPDATED_ARGUMENT: &str = "--updated";
+pub const HIDDEN_ARGUMENT: &str = "--hidden";
 
 // Windows shows everything listed here under Settings > Apps.
 const APPS_LIST_ENTRY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Glowpane";
@@ -28,6 +32,11 @@ fn folder() -> PathBuf {
 
 pub fn app_path() -> PathBuf {
     folder().join("Glowpane.exe")
+}
+
+/// Where a new version waits before it takes the place of the old one.
+pub fn spare_path() -> PathBuf {
+    folder().join("Glowpane.exe.new")
 }
 
 fn start_menu_shortcut() -> PathBuf {
@@ -54,14 +63,18 @@ pub fn installed_version() -> Option<String> {
     registry::read_text(APPS_LIST_ENTRY, "DisplayVersion")
 }
 
+/// Only the installed copy can update itself.
+pub fn is_installed_copy() -> bool {
+    system::this_program().to_string_lossy().to_lowercase() == app_path().to_string_lossy().to_lowercase()
+}
+
 /// True for a finished copy that isn't the installed one, such as a download. While you're building Glowpane
 /// ("cargo run"), it just runs as the app.
 pub fn is_setup_copy() -> bool {
-    let here = system::this_program().to_string_lossy().to_lowercase();
     if system::test_mode().is_some() {
-        return here.contains("setup"); // so tests can pick
+        return system::this_program().to_string_lossy().to_lowercase().contains("setup"); // so tests can pick
     }
-    !cfg!(debug_assertions) && here != app_path().to_string_lossy().to_lowercase()
+    !cfg!(debug_assertions) && !is_installed_copy()
 }
 
 // ---- Installing ----
@@ -73,7 +86,7 @@ pub fn install(start_with_windows: bool, on_desktop: bool, work: &Work) -> Resul
     fs::create_dir_all(folder()).or_say("Couldn't make a folder for Glowpane")?;
 
     // Copy to a spare name first, so stopping halfway never leaves a broken app behind.
-    let (app, spare) = (app_path(), folder().join("Glowpane.exe.new"));
+    let (app, spare) = (app_path(), spare_path());
     let copied = copy(&system::this_program(), &spare, work).and_then(|_| replace(&app, &spare).or_say("Couldn't put the new Glowpane in place"));
     if copied.is_err() {
         let _ = fs::remove_file(&spare);
@@ -154,6 +167,47 @@ pub fn clear_leftovers() {
 /// Opens the installed app the way clicking its shortcut would, even if setup is running as administrator.
 pub fn open_app() {
     let _ = Command::new("explorer.exe").raw_arg(format!("\"{}\"", app_path().display())).spawn();
+}
+
+// ---- Updating from inside the app ----
+
+/// Puts a new version where this one is and starts it. Windows lets a program move while it's running, so this one
+/// carries on until the new one has started and closes it. If that doesn't happen, everything goes back to how it was.
+pub fn switch_to(new: &Path, is_hidden: bool) -> Result<Infallible, Problem> {
+    const FAILED: &str = "Couldn't put the new version in place";
+    const NOT_STARTED: &str = "The new version didn't start, so you still have the one you had.";
+    let app = app_path();
+    let old = move_away(&app).or_say(FAILED)?;
+    let go_back = |problem| {
+        let _ = fs::remove_file(&app);
+        let _ = fs::rename(&old, &app);
+        problem
+    };
+    fs::rename(new, &app).or_say(FAILED).map_err(go_back)?;
+
+    let mut words = vec![UPDATED_ARGUMENT];
+    if is_hidden {
+        words.push(HIDDEN_ARGUMENT);
+    }
+    let mut started = Command::new(&app).args(words).spawn().map_err(|_| go_back(Problem::new(NOT_STARTED)))?;
+    for _ in 0..80 {
+        if !matches!(started.try_wait(), Ok(None)) {
+            break; // it stopped by itself, so something is wrong with it
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let _ = started.kill();
+    let _ = started.wait();
+    Err(go_back(Problem::new(NOT_STARTED)))
+}
+
+/// The first thing a new version does: close the old one and take its place in Windows' list of apps.
+pub fn take_over() -> Result<(), Problem> {
+    close_running_copy()?;
+    if is_installed_copy() {
+        let _ = add_to_apps_list(&app_path());
+    }
+    Ok(())
 }
 
 fn make_shortcut(at: &Path) -> io::Result<()> {

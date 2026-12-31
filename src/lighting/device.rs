@@ -159,6 +159,7 @@ pub struct State {
     pub last_sent: Option<Look>,
     /// True if the last thing we sent wasn't moving, so there's no need to send it again.
     pub was_still: bool,
+    pub sent_at: Option<Instant>,
     last_turn: Option<Instant>,
 }
 

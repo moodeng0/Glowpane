@@ -60,12 +60,11 @@ pub fn learn(ip: Ipv4Addr, answer: &[u8]) -> Option<Light> {
         Some(u16::from_le_bytes([count[0], count[1]]) as usize)
     });
     Some(Light {
-        brand: Brand::Lifx,
-        ip,
         id,
         name: if name.is_empty() { "LIFX light".into() } else { name },
         positions: stream::in_a_line(zones.unwrap_or(1).clamp(1, 1000)),
         port: PORT,
+        ..Light::new(Brand::Lifx, ip)
     })
 }
 

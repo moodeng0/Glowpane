@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{Brand, Light, PATIENCE, Question, connect, tidy};
+use super::{Brand, Light, PATIENCE, Question, connect, look_up, tidy};
 use crate::lighting::device::{Device, Kind};
 use crate::lighting::effects::Rgb;
 use crate::lighting::stream::{self, Lights, Stream};
@@ -17,12 +17,8 @@ const HOLD: u8 = 5;
 /// The most lights that fit in one message.
 const AT_ONCE: usize = 489;
 
-/// "Who is a WLED?", in the way devices look each other up by name on a home network (mDNS).
 pub fn question() -> Question {
-    let mut words = vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]; // one question
-    words.extend(b"\x05_wled\x04_tcp\x05local\x00");
-    words.extend([0, 12, 0x80, 1]); // "which devices are there", and answer only me
-    Question { brand: Brand::Wled, words, group: Some(Ipv4Addr::new(224, 0, 0, 251)), port: 5353, answer_port: 0 }
+    look_up(Brand::Wled, b"\x05_wled")
 }
 
 pub fn learn(ip: Ipv4Addr, answer: &[u8]) -> Option<Light> {
@@ -45,12 +41,11 @@ fn read_info(ip: Ipv4Addr, info: &Value) -> Option<Light> {
     };
     let name = tidy(info["name"].as_str().unwrap_or(""));
     Some(Light {
-        brand: Brand::Wled,
-        ip,
         id: info["mac"].as_str().filter(|id| !id.is_empty()).map_or(ip.to_string(), tidy),
         name: if name.is_empty() || name == "WLED" { "WLED strip".into() } else { name },
         positions,
         port: info["udpport"].as_u64().and_then(|port| port.try_into().ok()).unwrap_or(21324),
+        ..Light::new(Brand::Wled, ip)
     })
 }
 

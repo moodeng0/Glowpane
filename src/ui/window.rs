@@ -70,6 +70,7 @@ struct Chrome {
     controls: Vec<Rect>, // buttons in the title bar, where dragging shouldn't move the window
     cursor: Option<Cursor>,
     tracks_mouse: bool,
+    is_message: bool,
 }
 
 thread_local! {
@@ -93,6 +94,8 @@ pub struct Plan<'a> {
     pub caption: f32,
     /// A small window that belongs to a bigger one.
     pub owner: Option<HWND>,
+    /// A message in the corner near the clock. It stays on top but never takes over the keyboard.
+    pub is_message: bool,
 }
 
 pub struct Window {
@@ -102,6 +105,7 @@ pub struct Window {
     pub is_active: bool,
     surface: Option<Surface>,
     scale: f32,
+    is_message: bool,
 }
 
 impl Drop for Window {
@@ -141,7 +145,7 @@ impl Window {
         let can_resize = plan.smallest.is_some();
         // Leaving out WS_SYSMENU stops Windows drawing its own buttons on the glass.
         let mut style = WS_CAPTION | WS_CLIPCHILDREN;
-        if plan.owner.is_none() {
+        if plan.owner.is_none() && !plan.is_message {
             style |= WS_MINIMIZEBOX;
         } else {
             style |= WS_POPUP;
@@ -149,10 +153,14 @@ impl Window {
         if can_resize {
             style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
         }
+        let mut more = WS_EX_NOREDIRECTIONBITMAP;
+        if plan.is_message {
+            more |= WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        }
 
         unsafe {
             let handle = CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP,
+                more,
                 w!("GlowpaneWindow"),
                 &HSTRING::from(plan.title),
                 style,
@@ -165,8 +173,15 @@ impl Window {
                 Some(GetModuleHandleW(None)?.into()),
                 None,
             )?;
-            let mut window =
-                Window { handle, memory: Memory::default(), inbox: VecDeque::new(), is_active: false, surface: None, scale: scale_of(plan.owner.unwrap_or(handle)) };
+            let mut window = Window {
+                handle,
+                memory: Memory::default(),
+                inbox: VecDeque::new(),
+                is_active: false,
+                surface: None,
+                scale: scale_of(plan.owner.unwrap_or(handle)),
+                is_message: plan.is_message,
+            };
 
             // Put it in the middle of its owner, or of the screen. Make it fit small screens too.
             let screen = work_area(plan.owner.unwrap_or(handle));
@@ -179,12 +194,15 @@ impl Window {
             }
             let x = ((around.left + around.right - w) / 2).clamp(screen.left, (screen.right - w).max(screen.left));
             let y = ((around.top + around.bottom - h) / 2).clamp(screen.top, (screen.bottom - h).max(screen.top));
+            let gap = (12.0 * window.scale) as i32;
+            let (x, y) = if plan.is_message { (screen.right - w - gap, screen.bottom - h - gap) } else { (x, y) };
             CHROME.with_borrow_mut(|all| {
                 let chrome = Chrome {
                     scale: window.scale,
                     caption: plan.caption,
                     can_resize,
                     smallest: plan.smallest.unwrap_or_default(),
+                    is_message: plan.is_message,
                     ..Default::default()
                 };
                 all.insert(handle.0 as isize, chrome);
@@ -209,6 +227,10 @@ impl Window {
             if crate::system::test_mode().is_some() {
                 // Tests stay off the edge of the screen and never take over the keyboard.
                 let _ = SetWindowPos(self.handle, Some(HWND_BOTTOM), -4000, 100, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                let _ = ShowWindow(self.handle, SW_SHOWNOACTIVATE);
+                return;
+            }
+            if self.is_message {
                 let _ = ShowWindow(self.handle, SW_SHOWNOACTIVATE);
                 return;
             }
@@ -365,7 +387,11 @@ unsafe extern "system" fn answer(window: HWND, message: u32, a: WPARAM, b: LPARA
                 let is_maximized = IsZoomed(window).as_bool();
                 return LRESULT(with_chrome(window, |c| place_of(c, at, size, is_maximized)).unwrap_or(HTCLIENT) as isize);
             }
-            WM_NCACTIVATE => return DefWindowProcW(window, message, a, LPARAM(-1)), // -1 stops the old frame being drawn
+            WM_NCACTIVATE => {
+                // Windows only blurs behind windows that are in use, so a message says it always is.
+                let looks_active = a.0 != 0 || with_chrome(window, |c| c.is_message) == Some(true);
+                return DefWindowProcW(window, message, WPARAM(looks_active as usize), LPARAM(-1)); // -1 stops the old frame being drawn
+            }
             WM_ERASEBKGND => return LRESULT(1),
             WM_GETMINMAXINFO => {
                 if let Some((scale, smallest)) = with_chrome(window, |c| (c.scale, c.smallest)) {

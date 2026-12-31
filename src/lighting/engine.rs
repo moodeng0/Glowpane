@@ -118,6 +118,11 @@ impl Engine {
         self.wifi.set_on(on, move || _ = jobs.send(Job::LookAgain));
     }
 
+    /// What you have to do before a light on your Wi-Fi can be used.
+    pub fn wifi_hint(&self) -> Option<&'static str> {
+        self.wifi.hint()
+    }
+
     /// Skips the wait before the next connection attempt.
     pub fn try_now(&self) {
         let _ = self.jobs.send(Job::TryNow);
@@ -383,11 +388,14 @@ fn show(client: &mut Option<Client>, device: &Device, look: &Look) -> io::Result
 }
 
 fn play_frame(client: Option<&mut Client>, device: &Device, look: &Look) -> io::Result<()> {
+    // Windows, a device waking up or another app can change the lights without telling us. Our own devices are
+    // repeated by their helpers.
+    const REPEAT: Duration = Duration::from_secs(5);
     let is_off = *look == Look::off();
     let (is_still, is_first) = {
         let state = device.lock();
         let is_still = look.effect == Effect::Solid && (is_off || !state.is_fading());
-        if is_still && state.was_still && state.last_sent.as_ref() == Some(look) {
+        if is_still && state.was_still && state.last_sent.as_ref() == Some(look) && (device.direct.is_some() || state.sent_at.is_some_and(|at| at.elapsed() < REPEAT)) {
             return Ok(());
         }
         (is_still, state.last_sent.is_none())
@@ -405,6 +413,7 @@ fn play_frame(client: Option<&mut Client>, device: &Device, look: &Look) -> io::
     let mut state = device.lock();
     state.last_sent = Some(look.clone());
     state.was_still = is_still;
+    state.sent_at = Some(Instant::now());
     Ok(())
 }
 

@@ -6,10 +6,10 @@ use super::canvas::*;
 use super::glass;
 use super::widgets::*;
 use crate::app::{Action, Shared};
-use crate::settings::{self, Settings};
+use crate::settings::{self, Settings, Updates};
 use crate::system;
 
-pub const SIZE: (f32, f32) = (460.0, 568.0);
+pub const SIZE: (f32, f32) = (460.0, 610.0);
 
 pub struct SettingsWindow {
     starts_with_windows: bool, // Windows keeps this one, and asking it for every frame would be slow
@@ -29,6 +29,7 @@ impl SettingsWindow {
         ui.c.fill_rect(whole, glass::tint(&shared.settings));
         ui.c.text_left("Settings", rect(LEFT, 18.0, 300.0, 24.0), TITLE, TEXT);
         let right = whole.w - LEFT;
+        ui.c.text_right(&format!("Version {}", system::VERSION), rect(LEFT, 20.0, right - LEFT, 22.0), NORMAL, TEXT_SOFT);
         let mut y = 62.0;
 
         label(ui, y, "Startup");
@@ -62,7 +63,7 @@ impl SettingsWindow {
         label(ui, lighting, "Lighting");
         let (text, wifi) = ("Find lights on my Wi-Fi", id("Find lights on my Wi-Fi"));
         let touch = ui.check_box(wifi, COLUMN, y, text, s.find_wifi_lights, true);
-        ui.tip(wifi, touch, "Works with WLED, Govee, LIFX and WiZ. For Govee, switch on LAN Control in its app first. Click Allow if Windows asks.");
+        ui.tip(wifi, touch, "Works with Philips Hue, Nanoleaf, Govee, LIFX, WiZ, WLED, Yeelight and Kasa. For Govee and Yeelight, switch on LAN Control in their app first. Click Allow if Windows asks.");
         if touch.clicked {
             s.find_wifi_lights = !s.find_wifi_lights;
             changed = true;
@@ -70,7 +71,7 @@ impl SettingsWindow {
         y += ROW + 8.0;
 
         label(ui, y + 7.0, "Look");
-        if let Some(side) = ui.switch(id("look"), rect(COLUMN, y, right - COLUMN, 32.0), ["Glass", "Solid"], !s.use_glass as usize) {
+        if let Some(side) = ui.switch(id("look"), rect(COLUMN, y, right - COLUMN, 32.0), &["Glass", "Solid"], !s.use_glass as usize) {
             s.use_glass = side == 0;
             changed = true;
         }
@@ -98,7 +99,16 @@ impl SettingsWindow {
             s.show_input = !s.show_input;
             changed = true;
         }
-        y += ROW * 3.0 + 14.0;
+        y += ROW * 3.0 + 6.0;
+
+        const WAYS: [Updates; 3] = [Updates::Ask, Updates::Automatic, Updates::Off];
+        label(ui, y + 7.0, "New versions");
+        let now = WAYS.iter().position(|way| *way == s.updates).unwrap_or(0);
+        if let Some(picked) = ui.switch(id("updates"), rect(COLUMN, y, right - COLUMN, 32.0), &["Ask me", "Automatic", "Off"], now) {
+            s.updates = WAYS[picked];
+            changed = true;
+        }
+        y += 32.0 + 18.0;
 
         let (reset, exit, close) = (ui.button_width("Reset"), ui.button_width("Exit Glowpane"), ui.button_width("Close"));
         if ui.button(id("reset"), rect(LEFT, y, reset, 32.0), "Reset", true) {
@@ -130,6 +140,7 @@ impl SettingsWindow {
             looks: std::mem::take(&mut now.looks),
             scenes: std::mem::take(&mut now.scenes),
             has_shown_tray_tip: now.has_shown_tray_tip,
+            said_later_to: std::mem::take(&mut now.said_later_to),
             ..Settings::default()
         };
     }

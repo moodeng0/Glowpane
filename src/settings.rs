@@ -1,4 +1,4 @@
-//! Your choices, saved in %AppData%\Glowpane\settings.json. Nothing leaves this PC.
+//! Your choices, saved in %AppData%\Glowpane\settings.json. They never leave this PC.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -31,6 +31,10 @@ pub struct Settings {
     pub pop_on_hover: bool,
     pub show_input: bool,
 
+    pub updates: Updates,
+    /// The new version you already said "Later" to, so it doesn't ask twice.
+    pub said_later_to: String,
+
     pub has_shown_tray_tip: bool,
     pub looks: BTreeMap<String, Option<SavedLook>>,
     pub scenes: Vec<SavedScene>,
@@ -53,11 +57,22 @@ impl Default for Settings {
             spin_fans: moves,
             pop_on_hover: moves,
             show_input: moves,
+            updates: Updates::Ask,
+            said_later_to: String::new(),
             has_shown_tray_tip: false,
             looks: BTreeMap::new(),
             scenes: Vec::new(),
         }
     }
+}
+
+/// What to do when there's a new version.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Updates {
+    Ask,
+    Automatic,
+    /// Doesn't even look for one.
+    Off,
 }
 
 /// False if Windows is set to show fewer animations.
@@ -183,12 +198,20 @@ impl Settings {
 pub fn delete_all() -> std::io::Result<()> {
     let file = file();
     if file.exists() {
-        std::fs::remove_file(&file)?; // the only file Glowpane keeps
+        std::fs::remove_file(&file)?;
+    }
+    if lights_file().exists() {
+        std::fs::remove_file(lights_file())?;
     }
     if let Some(folder) = file.parent() {
         let _ = std::fs::remove_dir(folder); // only works if it's empty, which is what we want
     }
     Ok(())
+}
+
+/// What lights on your Wi-Fi gave Glowpane when you pressed their button, so you only have to do that once.
+pub fn lights_file() -> PathBuf {
+    file().with_file_name("lights.json")
 }
 
 fn file() -> PathBuf {
@@ -237,6 +260,7 @@ mod tests {
     fn reads_settings_from_the_old_version() {
         let settings: Settings = serde_json::from_str(OLD_FILE).unwrap();
         assert!(!settings.start_hidden && settings.fade_lights);
+        assert_eq!(settings.updates, Updates::Ask);
         assert_eq!(settings.transparency, 72.0);
         let looks = settings.looks_to_restore();
         assert_eq!(looks.len(), 2);

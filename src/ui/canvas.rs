@@ -532,13 +532,26 @@ impl Canvas {
         self.with_brush(paint.into(), |b| unsafe { self.target.FillRoundedRectangle(&area.rounded(round), b) });
     }
 
-    pub fn outline(&self, area: Rect, round: f32, color: Color, width: f32) {
-        self.with_brush(color.into(), |b| unsafe { self.target.DrawRoundedRectangle(&area.rounded(round), b, width, None) });
+    pub fn outline<'a>(&self, area: Rect, round: f32, paint: impl Into<Paint<'a>>, width: f32) {
+        self.with_brush(paint.into(), |b| unsafe { self.target.DrawRoundedRectangle(&area.rounded(round), b, width, None) });
+    }
+
+    /// Light around a box in colors from left to right, softer further out.
+    pub fn halo(&self, area: Rect, round: f32, colors: &[(f32, Color)], reach: f32) {
+        const RINGS: i32 = 14;
+        self.with_brush(Paint::Line((area.x, 0.0), (area.right(), 0.0), colors), |b| unsafe {
+            let width = reach / RINGS as f32;
+            for ring in 0..RINGS {
+                let (out, left) = ((ring as f32 + 0.5) * width, 1.0 - (ring as f32 + 0.5) / RINGS as f32);
+                b.SetOpacity(0.5 * left * left);
+                self.target.DrawRoundedRectangle(&area.grow(out).rounded(round + out), b, width, None);
+            }
+        });
     }
 
     /// The outline of a box, all of it inside the edge.
-    pub fn border(&self, area: Rect, round: f32, color: Color, width: f32) {
-        self.outline(area.grow(-width / 2.0), (round - width / 2.0).max(0.0), color, width);
+    pub fn border<'a>(&self, area: Rect, round: f32, paint: impl Into<Paint<'a>>, width: f32) {
+        self.outline(area.grow(-width / 2.0), (round - width / 2.0).max(0.0), paint, width);
     }
 
     pub fn dashed(&self, area: Rect, round: f32, color: Color, width: f32) {

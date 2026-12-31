@@ -95,6 +95,11 @@ impl Picture<'_> {
             self.c.fill(frame, 6.0, Paint::Round((w * x, h * 0.55), w * 0.42, h * 0.85, &glow));
         }
 
+        // Light on the desk in front of it.
+        let desk: Color = self.color_at(0.5, 0.9).into();
+        let pool = [(0.0, desk.alpha(90)), (1.0, desk.alpha(0))];
+        self.c.oval((w / 2.0, h * 0.94), w * 0.4, h * 0.06, Paint::Round((w / 2.0, h * 0.94), w * 0.4, h * 0.06, &pool));
+
         // A popped device can reach past the edge of its frame.
         if pop > 0.0 {
             let shadow = [(0.0, Color::BLACK.alpha((170.0 * pop) as u8)), (1.0, Color::CLEAR)];
@@ -127,11 +132,31 @@ impl Picture<'_> {
         self.c.outline(area, round, OUTLINE, 1.0);
     }
 
+    // Light that falls on whatever is around something lit, in the colors it has there.
+    fn spill(&self, area: Rect, round: f32, reach: f32) {
+        let colors = [0.0, 0.17, 0.33, 0.5, 0.67, 0.83, 1.0].map(|x| {
+            let color = self.color_at(x, 0.5);
+            (x, Color::from(color).alpha(if color.is_dark() { 0 } else { 255 }))
+        });
+        self.c.halo(area, round, &colors, reach);
+    }
+
     // A frosted light bar, where the colors blend into each other.
     fn bar(&self, area: Rect, pieces: usize, corners: Option<f32>) {
         let colors: Vec<_> = (0..pieces).map(|i| (i as f32 + 0.5) / pieces as f32).map(|x| (x, self.light(x, 0.5))).collect();
         let round = corners.unwrap_or(area.w.min(area.h) * 0.45);
         self.c.fill(area, round, Paint::Line((area.x, 0.0), (area.right(), 0.0), &colors));
+        if corners.is_none() {
+            let shine: Vec<_> = (0..pieces)
+                .map(|i| (i as f32 + 0.5) / pieces as f32)
+                .map(|x| (x, self.color_at(x, 0.5)))
+                .map(|(x, c)| (x, Color::WHITE.alpha(c.r.max(c.g).max(c.b) / 10)))
+                .collect();
+            for inset in [0.18, 0.26, 0.34, 0.42] {
+                let core = area.grow(-area.h * inset); // brightest where the lights are
+                self.c.fill(core, core.h / 2.0, Paint::Line((area.x, 0.0), (area.right(), 0.0), &shine));
+            }
+        }
         self.c.line((area.x + round, area.y + 1.0), (area.right() - round, area.y + 1.0), SHINE, 1.0);
     }
 
@@ -149,6 +174,7 @@ impl Picture<'_> {
         let (left, top, pad) = ((w - unit * across) / 2.0, (h - unit * rows) / 2.0, unit * 0.38);
 
         let body = rect(left - pad, top - pad, unit * across + pad * 2.0, unit * rows + pad * 2.0);
+        self.spill(body, 8.0, unit * 0.8);
         self.body(body, 8.0);
         self.c.line((body.x + 9.0, body.y + 1.2), (body.right() - 9.0, body.y + 1.2), SHINE, 1.0);
 
@@ -221,8 +247,14 @@ impl Picture<'_> {
         let edge = mouse_shape(&self.c.tools, rect(left - 3.5, top + height * 0.1, width + 7.0, height * 0.87));
         let shape = mouse_shape(&self.c.tools, area);
         if let (Ok(edge), Ok(shape)) = (edge, shape) {
+            let under: Color = self.color_at(0.5, 0.8).into();
+            let glow = [(0.55, under.alpha(120)), (1.0, under.alpha(0))];
+            let center = (middle, top + height * 0.54);
+            self.c.oval(center, width * 0.86, height * 0.66, Paint::Round(center, width * 0.86, height * 0.66, &glow));
             self.c.fill_shape(&edge, self.light(0.5, 0.8));
             self.c.fill_shape(&shape, down(area, &BODY));
+            let palm = (left + width * 0.36, top + height * 0.66); // where a lamp above it would shine
+            self.c.fill_shape(&shape, Paint::Round(palm, width * 0.5, height * 0.3, &[(0.0, Color::argb(0x22FFFFFF)), (1.0, Color::argb(0x00FFFFFF))]));
 
             self.c.push_layer(Some(&shape), 1.0);
             let split = top + height * 0.42;
@@ -299,15 +331,16 @@ impl Picture<'_> {
         const BLADE: &str = "M-.1,-.2 C-.16,-.45 -.1,-.7 .06,-.88 C.2,-.88 .34,-.84 .45,-.76 C.28,-.6 .2,-.42 .16,-.18 Z";
         self.c.oval(center, radius, radius, HOLE);
 
-        // The blades are frosted, so they pick up some of the light around them.
+        // The blades are frosted, so they pick up the light around them, most of all at the tips.
         let tint = self.color_at(from + span * 0.5, 0.5);
-        let blade: Color = if tint.is_dark() { DARK } else { mix(DARK, tint, 0.22) }.into();
+        let lit = |amount: f64| Color::from(if tint.is_dark() { DARK } else { mix(DARK, tint, amount) });
+        let blade = [(0.25, lit(0.1)), (0.7, lit(0.3)), (1.0, lit(0.75))];
         if let Ok(shape) = self.c.tools.kept_shape(BLADE) {
             self.c.push_shift(center.0, center.1);
             self.c.push_scale(radius, radius, (0.0, 0.0));
             for i in 0..9 {
                 self.c.push_turn(self.movement.fan_angle as f32 + i as f32 * 40.0, (0.0, 0.0));
-                self.c.fill_shape(&shape, blade);
+                self.c.fill_shape(&shape, Paint::Round((0.0, 0.0), 1.0, 1.0, &blade));
                 self.c.pop_move();
             }
             self.c.pop_move();
@@ -324,7 +357,9 @@ impl Picture<'_> {
             let (start, end) = (i as f32 / PIECES as f32, (i as f32 + 1.1) / PIECES as f32);
             let color = self.light(from + span * (i as f32 + 0.5) / PIECES as f32, 0.5);
             if color != DARK.into() {
-                self.c.line(on_edge(start), on_edge(end), color.alpha(70), thick * 2.6);
+                for (wide, strength) in [(5.0, 26), (3.4, 40), (2.0, 70)] {
+                    self.c.line(on_edge(start), on_edge(end), color.alpha(strength), thick * wide);
+                }
             }
             self.c.line(on_edge(start), on_edge(end), color, thick);
         }
@@ -359,7 +394,9 @@ impl Picture<'_> {
         }
         self.c.fill(rect(left + width * 0.06, top + height * 0.46, width * 0.3, height * 0.2), 2.0, HOLE);
         let pieces = self.device.light_count().clamp(4, 16);
-        self.bar(rect(left + 3.0, top - height * 0.12, width - 6.0, height * 0.32), pieces, None);
+        let bar = rect(left + 3.0, top - height * 0.12, width - 6.0, height * 0.32);
+        self.spill(bar, bar.h * 0.45, height * 0.3);
+        self.bar(bar, pieces, None);
     }
 
     fn graphics_card(&mut self, w: f32, h: f32) {
@@ -372,7 +409,9 @@ impl Picture<'_> {
             let i = i as f32;
             self.fan((left + width * (0.27 + i * 0.46), top + height * 0.57), height * 0.34, i * 0.5, 0.5);
         }
-        self.bar(rect(left + width * 0.06, top + height * 0.05, width * 0.88, height * 0.09), 16, None);
+        let bar = rect(left + width * 0.06, top + height * 0.05, width * 0.88, height * 0.09);
+        self.spill(bar, bar.h * 0.45, height * 0.1);
+        self.bar(bar, 16, None);
     }
 
     fn motherboard(&mut self, w: f32, h: f32) {
@@ -417,6 +456,7 @@ impl Picture<'_> {
     fn mouse_mat(&mut self, w: f32, h: f32) {
         let (width, height) = (w * 0.76, h * 0.62);
         let mat = rect((w - width) / 2.0, (h - height) / 2.0, width, height);
+        self.spill(mat, 12.0, h * 0.1);
         self.bar(mat.grow(3.0), 20, Some(12.0));
         self.c.fill(mat, 9.0, down(mat, &BODY));
     }
@@ -425,6 +465,7 @@ impl Picture<'_> {
         if self.device.light_count() == 1 {
             // The whole strip is one color.
             let bar = rect(w * 0.09, h / 2.0 - 8.0, w * 0.82, 16.0);
+            self.spill(bar.grow(5.0), 10.0, h * 0.14);
             self.body(bar.grow(5.0), 10.0);
             return self.bar(bar, 1, None);
         }
@@ -432,7 +473,9 @@ impl Picture<'_> {
         let (left, width, middle) = (w * 0.09, w * 0.82, h / 2.0);
         let step = width / lights as f32;
         let size = (step * 0.62).min(15.0);
-        self.body(rect(left - 5.0, middle - size * 0.95 - 3.0, width + 10.0, size * 1.9 + 6.0), 6.0);
+        let body = rect(left - 5.0, middle - size * 0.95 - 3.0, width + 10.0, size * 1.9 + 6.0);
+        self.spill(body, 6.0, h * 0.12);
+        self.body(body, 6.0);
         for i in 0..lights {
             let along = (i as f32 + 0.5) / lights as f32;
             let center = (left + width * along, middle);

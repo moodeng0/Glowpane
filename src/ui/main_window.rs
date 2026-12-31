@@ -17,8 +17,9 @@ use super::widgets::*;
 use super::window::Cursor;
 use crate::app::{Action, Shared};
 use crate::lighting::device::{Device, Kind};
-use crate::lighting::effects::{Effect, Look, Rgb};
+use crate::lighting::effects::{Effect, Look, Rgb, from_hsv, mix, to_hsv};
 use crate::lighting::scenes::{self, Scene};
+use crate::lighting::wifi;
 use crate::settings::{SavedLook, SavedScene, wants_animation};
 use crate::setup::engine_setup;
 
@@ -40,6 +41,9 @@ pub struct MainWindow {
     pub input: LiveInput,
     layout: Layout,
     logo: Vec<u32>,
+
+    /// A version that's newer than this one.
+    pub new_version: Option<String>,
 
     status: String,
     empty_text: &'static str,
@@ -119,6 +123,7 @@ impl MainWindow {
             input: LiveInput::default(),
             layout: Layout::new(),
             logo: vec![],
+            new_version: None,
             status: "Looking for your devices…".into(),
             empty_text: "",
             fix: None,
@@ -154,6 +159,11 @@ impl MainWindow {
 
         for (place, device) in devices.into_iter().enumerate() {
             let old = before.iter().find(|card| card.device.key == device.key);
+            // Don't light up the bedroom because someone picked a color for their keyboard.
+            let is_far = device.direct.as_ref().is_some_and(|direct| wifi::is_all_over_the_house(direct.address()));
+            if old.is_none() && is_far && device.look().is_none() {
+                self.left_out.insert(device.key.clone());
+            }
             let is_included = device.light_count() > 0 && !self.left_out.contains(&device.key);
             // Fans that were just set up join in with everything else.
             if is_included && device.look().is_none() && old.is_some_and(|old| !old.can_be_included()) {
@@ -295,6 +305,9 @@ impl MainWindow {
         let height = whole.h - top - 24.0;
         let right = rect(whole.w - SIDE - RIGHT_WIDTH, top, RIGHT_WIDTH, height);
         let left = rect(SIDE, top, right.x - SIDE * 2.0, height);
+        let panel = rect(right.x - 11.0, right.y - 12.0, right.w + 27.0, right.h + 24.0);
+        ui.c.fill(panel, 12.0, Color::argb(0x0DFFFFFF));
+        ui.c.border(panel, 12.0, Color::argb(0x1AFFFFFF), 1.0);
         self.right_side(ui, shared, right);
         self.devices(ui, shared, left);
     }
@@ -347,6 +360,16 @@ impl MainWindow {
         }
 
         let mut right = settings.x;
+        if let Some(version) = &self.new_version {
+            let width = ui.button_width("Update");
+            right -= width + 12.0;
+            let area = rect(right, 10.0, width, 32.0);
+            if ui.button(id("update"), area, "Update", true) {
+                shared.actions.push(Action::ShowUpdateCard);
+            }
+            let hover = ui.mouse().is_some_and(|(x, y)| area.has(x, y));
+            ui.tip(id("update"), Touch { hover, ..Default::default() }, &format!("Glowpane {version} is out"));
+        }
         if let Some(text) = self.fix {
             let width = ui.button_width(text);
             right -= width + 12.0;
@@ -354,7 +377,8 @@ impl MainWindow {
                 self.fix_connection(shared);
             }
         }
-        ui.c.text_right(&self.status, rect(0.0, 0.0, right - 16.0, TITLE_BAR), NORMAL, TEXT_SOFT);
+        let status = shared.engine.wifi_hint().unwrap_or(&self.status);
+        ui.c.text_right(status, rect(0.0, 0.0, right - 16.0, TITLE_BAR), NORMAL, TEXT_SOFT);
     }
 
     // ---- Left side: your devices ----
@@ -458,10 +482,33 @@ impl MainWindow {
         if !card.is_included {
             ui.c.pop_layer();
         }
+        // The frame has the colors of the lights, and enough white to stand out when they're dark.
+        let edge = |x: f32| {
+            let color = if is_lit { device.shown().at(x as f64, 0.5) } else { Rgb::BLACK };
+            if color.is_dark() {
+                return Color::hex(0xE6E6E6);
+            }
+            let (hue, strength, _) = to_hsv(color);
+            mix(from_hsv(hue, strength, 1.0), Rgb::WHITE, 0.4).into()
+        };
         if card.is_included {
-            ui.c.border(frame, 9.0, Color::argb(0xE6FFFFFF), 2.0);
-        } else if touch.hover {
-            ui.c.border(frame, 9.0, Color::argb(0x59FFFFFF), 2.0);
+            let colors = [0.0, 0.25, 0.5, 0.75, 1.0].map(|x| (x, edge(x)));
+            ui.c.border(frame, 9.0, Paint::Line((frame.x, 0.0), (frame.right(), 0.0), &colors), 2.0);
+        } else {
+            ui.c.border(frame, 9.0, Color::argb(if touch.hover { 0x59FFFFFF } else { 0x1CFFFFFF }), if touch.hover { 2.0 } else { 1.0 });
+        }
+        if card.can_be_included() {
+            let badge = rect(frame.right() - 28.0, frame.y + 10.0, 18.0, 18.0);
+            if card.is_included {
+                ui.c.fill(badge, 9.0, edge(1.0));
+                if let Ok(tick) = ui.c.tools.kept_shape("M5.2,9.4 L8,12.2 L12.9,6.6") {
+                    ui.c.push_shift(badge.x, badge.y);
+                    ui.c.stroke_shape(&tick, Color::hex(0x141116), 1.8, Stroke::RoundEnds);
+                    ui.c.pop_move();
+                }
+            } else {
+                ui.c.border(badge, 9.0, Color::argb(0x80FFFFFF), 1.5);
+            }
         }
 
         // Name row under the picture

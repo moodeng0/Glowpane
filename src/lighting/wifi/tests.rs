@@ -108,6 +108,36 @@ fn on_this_pc(last: u8) -> Ipv4Addr {
     Ipv4Addr::new(127, 0, 0, last)
 }
 
+fn reach(ips: Vec<Ipv4Addr>, name: &str) -> Reach {
+    let keys = std::env::temp_dir().join(format!("glowpane-keys-{name}-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&keys);
+    Reach { from: vec![Ipv4Addr::LOCALHOST], only: Some(ips), keys: Keys(keys) }
+}
+
+/// A web page on a light. `answer` gets the first line and the data, and gives back a status and a page.
+fn pretend_page(ip: Ipv4Addr, port: u16, answer: impl Fn(&str, Value) -> (u16, Value) + Send + 'static) {
+    let pages = TcpListener::bind((ip, port)).unwrap();
+    std::thread::spawn(move || {
+        for page in pages.incoming() {
+            let mut page = page.unwrap();
+            let (mut request, mut space) = (vec![], [0; 4096]);
+            let (line, data) = loop {
+                let length = page.read(&mut space).unwrap_or(0);
+                request.extend(&space[..length]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                let Some((head, data)) = text.split_once("\r\n\r\n") else { continue };
+                let expected = head.lines().find_map(|line| line.strip_prefix("Content-Length: ")).map_or(0, |count| count.parse().unwrap());
+                if data.len() >= expected || length == 0 {
+                    break (head.lines().next().unwrap().replace(" HTTP/1.1", ""), json_of(data.as_bytes()));
+                }
+            };
+            let (status, words) = answer(&line, data);
+            let words = if words.is_null() { String::new() } else { words.to_string() };
+            let _ = page.write_all(format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{words}", words.len()).as_bytes());
+        }
+    });
+}
+
 /// Tests that look for lights take turns, because Govee's answers all come to the same port.
 static TURN: Mutex<()> = Mutex::new(());
 
@@ -129,15 +159,15 @@ fn every_brand_is_found_and_gets_its_colors() {
     let strip = pretend_lifx(ips[3], "Shelf", Some(16));
     let wiz = pretend_wiz(ips[4], "ESP01_SHRGB1C_31");
     let white = pretend_wiz(ips[5], "ESP56_SHTW3_01");
-    let reach = Reach { from: vec![Ipv4Addr::LOCALHOST], only: Some(ips) };
+    let reach = reach(ips, "brands");
 
-    let mut lights = look_around(&reach, &[]);
+    let mut lights = look_around(&reach, &[]).0;
     lights.sort_by_key(|light| light.ip);
     let about: Vec<_> = lights.iter().map(|light| (light.brand, light.name.as_str(), light.positions.len())).collect();
     let expected = [(Brand::Wled, "Desk strip", 30), (Brand::Govee, "Govee H619A", 20), (Brand::Lifx, "Lamp", 1), (Brand::Lifx, "Shelf", 16), (Brand::Wiz, "WiZ light", 1)];
     assert_eq!(about, expected);
     for _ in 0..4 {
-        let mut again = look_around(&reach, &lights);
+        let mut again = look_around(&reach, &lights).0;
         again.sort_by_key(|light| light.ip);
         assert_eq!(again, lights, "and it finds them again");
     }
@@ -180,6 +210,127 @@ fn every_brand_is_found_and_gets_its_colors() {
 }
 
 #[test]
+fn lights_with_a_button_are_added_after_you_press_it() {
+    let _turn = TURN.lock().unwrap_or_else(|broken| broken.into_inner());
+    let (bridge, panels) = (on_this_pc(71), on_this_pc(72));
+    for ip in [bridge, panels] {
+        listen(ip, PRETEND_PORT, |words| Some((words.to_vec(), None))); // it answers with its own name in the message
+    }
+    let is_pressed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (lamps, states) = (Log::default(), Log::default());
+
+    let (pressed, log) = (is_pressed.clone(), lamps.clone());
+    pretend_page(bridge, 80, move |line, data| match line {
+        "GET /api/config" => (200, json!({ "bridgeid": "ECB5FAFFFE123456" })),
+        "POST /api" if pressed.load(Relaxed) => (200, json!([{ "success": { "username": "hue-key" } }])),
+        "POST /api" => (200, json!([{ "error": { "type": 101, "description": "link button not pressed" } }])),
+        "GET /api/hue-key/lights" => {
+            let lamp = |name: &str| json!({ "name": name, "uniqueid": name, "state": { "on": false, "hue": 1, "sat": 1, "bri": 1 } });
+            (200, json!({ "1": lamp("Desk"), "2": { "name": "Plug", "state": { "on": true } }, "3": lamp("Bed") }))
+        }
+        "GET /api/another-key/lights" => (200, json!([{ "error": { "type": 1, "description": "unauthorized user" } }])),
+        _ if line.starts_with("PUT") => {
+            log.lock().unwrap().push(format!("{line} {data}").into_bytes());
+            (200, json!([]))
+        }
+        _ => (404, Value::Null),
+    });
+    let (pressed, log) = (is_pressed.clone(), states.clone());
+    pretend_page(panels, 16021, move |line, data| match line {
+        "POST /api/v1/new" if pressed.load(Relaxed) => (200, json!({ "auth_token": "leaf" })),
+        "POST /api/v1/new" => (403, Value::Null),
+        "GET /api/v1/leaf/" => {
+            let panel = |id: u16| json!({ "panelId": id, "x": id * 100, "y": 0, "shapeType": 7 });
+            (200, json!({ "name": "Shapes", "serialNo": "S1", "model": "NL42", "panelLayout": { "layout": { "positionData": [panel(1), panel(2), panel(3)] } } }))
+        }
+        _ if line.starts_with("PUT") => {
+            log.lock().unwrap().push(format!("{line} {data}").into_bytes());
+            (204, Value::Null)
+        }
+        _ => (401, Value::Null),
+    });
+    let live = listen(panels, 60222, |_| None);
+
+    let reach = reach(vec![bridge, panels], "button");
+    assert!(reach.keys.add(Brand::Hue, "another-key") && !reach.keys.add(Brand::Hue, "../odd key"));
+    let (lights, waiting) = look_around(&reach, &[]);
+    assert_eq!((lights.len(), waiting.len()), (0, 2), "{waiting:?}");
+    let finder = Finder { waiting: Arc::new(Mutex::new(vec![Brand::Hue])), ..Default::default() };
+    assert!(finder.hint().unwrap().contains("Hue"));
+
+    is_pressed.store(true, Relaxed);
+    let (mut lights, waiting) = look_around(&reach, &[]);
+    assert_eq!(waiting, []);
+    is_pressed.store(false, Relaxed);
+    let (mut again, waiting) = look_around(&reach, &[]); // as if Glowpane was started again
+    for lights in [&mut lights, &mut again] {
+        lights.sort_by_key(Light::address);
+    }
+    assert_eq!((&again, waiting), (&lights, vec![]), "it only has to be pressed once");
+    let _ = std::fs::remove_file(&reach.keys.0);
+    let addresses: Vec<String> = lights.iter().map(Light::address).collect();
+    assert_eq!(addresses, ["hue 127.0.0.71 1", "hue 127.0.0.71 3", "nanoleaf 127.0.0.72"]);
+
+    let devices: Vec<Device> = lights.into_iter().map(|light| light.clone().describe(light.address())).collect();
+    for device in &devices {
+        device.direct.as_ref().unwrap().play(vec![Rgb::hex(0xFF0000); device.light_count()]);
+    }
+    let text = |log: &Log| log.lock().unwrap().iter().map(|words| String::from_utf8_lossy(words).to_string()).collect::<Vec<_>>();
+    wait_for("both lamps get red", &|| text(&lamps).len() >= 2);
+    let mut told = text(&lamps);
+    told.sort();
+    assert!(told[0].starts_with("PUT /api/hue-key/lights/1/state") && told[0].contains(r#""on":true"#) && told[0].contains(r#""sat":254"#), "{told:?}");
+    wait_for("the panels get red", &|| live.lock().unwrap().first().is_some_and(|words| words[..10] == [0, 3, 0, 1, 255, 0, 0, 0, 0, 1]));
+    assert!(text(&states)[1].starts_with("PUT /api/v1/leaf/effects") && text(&states)[1].contains("extControl"));
+    devices[2].direct.as_ref().unwrap().turn_off();
+    wait_for("the panels are off", &|| text(&states).last().unwrap().ends_with(r#"{"on":{"value":false}}"#));
+}
+
+#[test]
+fn yeelight_and_kasa_get_their_colors() {
+    let _turn = TURN.lock().unwrap_or_else(|broken| broken.into_inner());
+    let (yeelight, kasa) = (on_this_pc(73), on_this_pc(74));
+    let about = format!("HTTP/1.1 200 OK\r\nLocation: yeelight://{yeelight}:55443\r\nid: 0x1\r\nmodel: color\r\nsupport: set_scene set_rgb\r\nname: \r\n");
+    listen(yeelight, 1982, move |_| Some((about.clone().into_bytes(), None)));
+    let info = kasa::tests::answer(json!({ "alias": "Shelf", "deviceId": "80", "is_color": 1 }));
+    listen(kasa, 9999, move |_| Some((info.clone(), None)));
+    // Both take their colors over a normal connection.
+    let told = |ip, port| {
+        let (lines, log) = (TcpListener::bind((ip, port)).unwrap(), Log::default());
+        let heard = log.clone();
+        std::thread::spawn(move || {
+            for line in lines.incoming() {
+                let (mut line, mut space) = (line.unwrap(), [0; 2048]);
+                while let Ok(length @ 1..) = line.read(&mut space) {
+                    heard.lock().unwrap().push(space[..length].to_vec());
+                    let _ = line.write_all(b"\0\0\0\0");
+                }
+            }
+        });
+        log
+    };
+    let (yeelight_log, kasa_log) = (told(yeelight, 55443), told(kasa, 9999));
+
+    let (lights, _) = look_around(&reach(vec![yeelight, kasa], "plain"), &[]);
+    let mut names: Vec<_> = lights.iter().map(|light| light.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Shelf", "Yeelight"]);
+    let devices: Vec<Device> = lights.into_iter().map(|light| light.clone().describe(light.address())).collect();
+    for color in [Rgb::hex(0xFF0000), Rgb::BLACK] {
+        for device in &devices {
+            device.direct.as_ref().unwrap().play(vec![color]);
+        }
+        let last = |log: &Log| log.lock().unwrap().last().cloned().unwrap_or_default();
+        let is_on = color != Rgb::BLACK;
+        wait_for("Yeelight gets it", &|| json_of(&last(&yeelight_log))["method"] == if is_on { "set_scene" } else { "set_power" });
+        wait_for("Kasa gets it", &|| {
+            let words = last(&kasa_log);
+            words.len() > 4 && kasa::tests::read(&words[4..])["smartlife.iot.smartbulb.lightingservice"]["transition_light_state"]["on_off"] == is_on as i32
+        });
+    }
+}
+
+#[test]
 fn switching_it_off_lets_go_of_the_lights() {
     let _turn = TURN.lock().unwrap_or_else(|broken| broken.into_inner());
     let ip = on_this_pc(41);
@@ -187,8 +338,8 @@ fn switching_it_off_lets_go_of_the_lights() {
     let (found, calls) = (Arc::new(Mutex::new(vec![])), Arc::new(AtomicUsize::new(0)));
     let (keep, stop) = channel();
     let (lights, counter) = (found.clone(), calls.clone());
-    let reach = Reach { from: vec![Ipv4Addr::LOCALHOST], only: Some(vec![ip]) };
-    let searching = std::thread::spawn(move || search(&reach, &lights, &stop, &|| _ = counter.fetch_add(1, Relaxed)));
+    let reach = reach(vec![ip], "off");
+    let searching = std::thread::spawn(move || search(&reach, &lights, &Mutex::default(), &stop, &|| _ = counter.fetch_add(1, Relaxed)));
     wait_for("it's found", &|| found.lock().unwrap().len() == 1);
     assert_eq!(calls.load(Relaxed), 1);
     drop(keep);
@@ -206,7 +357,7 @@ fn switching_it_off_lets_go_of_the_lights() {
 
 #[test]
 fn only_lights_at_home_are_allowed() {
-    let reach = Reach { from: vec![], only: None };
+    let reach = Reach { from: vec![], only: None, keys: Keys(PathBuf::new()) };
     for (ip, is_home) in [([192, 168, 0, 9], true), ([10, 0, 0, 9], true), ([172, 16, 0, 9], true), ([8, 8, 8, 8], false), ([172, 40, 0, 9], false)] {
         assert_eq!(reach.allows(Ipv4Addr::from(ip)), is_home);
     }
@@ -218,13 +369,14 @@ fn lights_that_openrgb_has_are_recognized() {
     assert!(is_same("IP: 192.168.1.5", "wiz 192.168.1.5"));
     assert!(is_same("E1.31: 192.168.1.5, Universe 1", "wled 192.168.1.5"));
     assert!(!is_same("IP: 192.168.1.50", "wiz 192.168.1.5"));
+    assert!(is_same("IP: 192.168.1.5", "hue 192.168.1.5 12"));
     assert!(!is_same("", "wiz 192.168.1.5") && !is_same("HID: something", r"\\?\hid#vid_1e7d&pid_2d00"));
     assert_eq!(tidy("Desk\u{7}\r\n strip  "), "Desk strip");
 }
 
 #[test]
 fn a_look_reaches_a_strip_light_by_light() {
-    let light = Light { brand: Brand::Wled, ip: on_this_pc(51), id: "x".into(), name: "Strip".into(), positions: crate::lighting::stream::in_a_line(10), port: 21324 };
+    let light = Light { positions: crate::lighting::stream::in_a_line(10), port: 21324, ..Light::new(Brand::Wled, on_this_pc(51)) };
     let device = light.clone().describe(light.address());
     device.set_look(Look::new(Effect::Rainbow, Rgb::WHITE), true, false, None);
     let shown = device.shown();

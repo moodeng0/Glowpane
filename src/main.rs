@@ -28,7 +28,11 @@ fn main() {
     let result = if is_removing || installer::is_setup_copy() {
         app::run_setup(is_removing)
     } else {
-        app::run_app(has(settings::STARTED_BY_WINDOWS))
+        app::run_app(app::Start {
+            by_windows: has(settings::STARTED_BY_WINDOWS),
+            is_updated: has(installer::UPDATED_ARGUMENT),
+            is_hidden: has(installer::HIDDEN_ARGUMENT),
+        })
     };
     if let Err(problem) = result {
         app::say(&format!("Glowpane couldn't start: {}", problem.message()));

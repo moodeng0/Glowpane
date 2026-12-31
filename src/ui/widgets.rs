@@ -169,7 +169,10 @@ impl Memory {
     }
 
     fn wake_in(&mut self, wait: Duration) {
-        let at = Instant::now() + wait;
+        self.wake_at(Instant::now() + wait);
+    }
+
+    pub fn wake_at(&mut self, at: Instant) {
         self.wake = Some(self.wake.map_or(at, |w| w.min(at)));
     }
 
@@ -347,6 +350,14 @@ impl<'a> Ui<'a> {
         touch.clicked
     }
 
+    /// The light button for what you most likely want.
+    pub fn main_button(&mut self, id: Id, area: Rect, text: &str) -> bool {
+        let touch = self.touch(id, area, true);
+        self.c.fill(area, 6.0, Color::hex(if touch.held { 0xD6D0D5 } else if touch.hover { 0xFFFFFF } else { 0xF0ECEF }));
+        self.c.text_middle(text, area, STRONG, Color::hex(0x1A171B));
+        touch.clicked
+    }
+
     /// Minimize, maximize and close. `symbol` is a letter from Windows' own set of icons.
     pub fn window_button(&mut self, id: Id, area: Rect, symbol: Option<&str>) -> Touch {
         let touch = self.touch(id, area, true);
@@ -382,13 +393,13 @@ impl<'a> Ui<'a> {
         touch
     }
 
-    /// A two-way switch, such as Glass / Solid. Returns the side you picked, if you picked one.
-    pub fn switch(&mut self, name: Id, area: Rect, sides: [&str; 2], chosen: usize) -> Option<usize> {
+    /// A row where one is always chosen, such as Glass / Solid. Returns the one you picked, if you picked one.
+    pub fn switch(&mut self, name: Id, area: Rect, sides: &[&str], chosen: usize) -> Option<usize> {
         self.c.fill(area, 7.0, Color::argb(0x40000000));
-        let half = (area.w - 4.0) / 2.0;
+        let part = (area.w - 4.0) / sides.len() as f32;
         let mut picked = None;
         for (i, text) in sides.iter().enumerate() {
-            let side = rect(area.x + 2.0 + half * i as f32, area.y + 2.0, half, area.h - 4.0);
+            let side = rect(area.x + 2.0 + part * i as f32, area.y + 2.0, part, area.h - 4.0);
             let touch = self.touch(name + i as u32 * 2, side, true);
             self.point_with(touch, Cursor::Hand);
             let is_chosen = chosen == i;
