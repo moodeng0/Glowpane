@@ -33,7 +33,7 @@ There are no ads, no tracking and nothing to sign up for, and your settings stay
 - **Everything together, or one at a time.** Click a device to include it or leave it out.
 - **Stays out of the way.** It can start with Windows, sit in the tray and bring your lighting back.
 - **Stays up to date.** When there's a new version, Glowpane asks if you want it, and your lights stay on while it updates. It can also update by itself, or not look at all.
-- **Light on your PC.** The installer is 1.6 MB, and Glowpane itself uses about 5 MB of memory in the tray.
+- **Light on your PC.** The installer is 1.7 MB, and Glowpane itself uses about 5 MB of memory in the tray.
 - **Real glass.** On Windows 11 the window is blurred glass, and you choose how see-through it is.
 
 ## Supported devices
@@ -61,9 +61,10 @@ The Wi-Fi lights (all brands), VIA keyboards and Roccat mice are new and haven't
 
 Made for Windows 11 (64-bit). Windows 10 should work too, but hasn't been tested.
 
-1. Close other lighting apps, like SignalRGB, iCUE or Armoury Crate. They fight Glowpane over your lights.
-2. Download **GlowpaneSetup.exe** from the [latest release](https://github.com/moodeng0/Glowpane/releases/latest) and open it.
-3. Leave **Everything** selected and click **Install**. Windows asks for permission once.
+1. Download **GlowpaneSetup.exe** from the [latest release](https://github.com/moodeng0/Glowpane/releases/latest) and open it.
+2. Leave **Everything** selected and click **Install**. Windows asks for permission.
+
+Other lighting apps, like SignalRGB, iCUE or Armoury Crate, fight Glowpane over your lights and can make them flash. If the installer finds one that's open, it offers to close it. Switch off **Start with Windows** in that app too, or it comes back when you restart your PC.
 
 > [!NOTE]
 > Windows may say "Windows protected your PC". That's because Glowpane isn't signed with a paid certificate yet. If you downloaded it from this page, click **More info**, then **Run anyway**.

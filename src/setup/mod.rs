@@ -2,6 +2,7 @@
 
 pub mod engine_setup;
 pub mod installer;
+pub mod other_apps;
 pub mod signals;
 pub mod updates;
 pub mod web;

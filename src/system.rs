@@ -4,10 +4,13 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
-use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_Programs, FOLDERID_RoamingAppData, FOLDERID_System, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-use windows::core::GUID;
+use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_Programs, FOLDERID_RoamingAppData, FOLDERID_System, KF_FLAG_DEFAULT, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW};
+use windows::core::{GUID, HSTRING, PCWSTR, w};
 
 pub const ROAMING: GUID = FOLDERID_RoamingAppData;
 pub const LOCAL: GUID = FOLDERID_LocalAppData;
@@ -40,6 +43,45 @@ pub fn folder(id: &GUID) -> PathBuf {
 
 pub fn this_program() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
+}
+
+/// Every program that's running: its number, and its name, such as "explorer.exe".
+pub fn programs() -> Vec<(u32, String)> {
+    let mut found = vec![];
+    unsafe {
+        let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return found };
+        let mut item = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(list, &mut item).is_ok();
+        while more {
+            let end = item.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+            found.push((item.th32ProcessID, String::from_utf16_lossy(&item.szExeFile[..end])));
+            more = Process32NextW(list, &mut item).is_ok();
+        }
+        let _ = CloseHandle(list);
+    }
+    found
+}
+
+/// Runs a second copy of Glowpane with administrator permission, and waits for it. Windows asks you first. Returns
+/// the number it ended with.
+pub fn run_as_admin(words: &str) -> windows::core::Result<i32> {
+    let (program, words) = (HSTRING::from(this_program().as_path()), HSTRING::from(words));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(program.as_ptr()),
+        lpParameters: PCWSTR(words.as_ptr()),
+        ..Default::default()
+    };
+    let mut code = 0;
+    unsafe {
+        ShellExecuteExW(&mut info)?;
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let _ = GetExitCodeProcess(info.hProcess, &mut code);
+        let _ = CloseHandle(info.hProcess);
+    }
+    Ok(code as i32)
 }
 
 /// Which build of Windows this is. Windows 11 starts at 22000.

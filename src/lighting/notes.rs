@@ -7,9 +7,6 @@ use std::fmt::Write;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use windows::Win32::Foundation::CloseHandle;
-use windows::Win32::System::Diagnostics::ToolHelp::*;
-
 use super::device::Device;
 use super::usb;
 use crate::system;
@@ -36,21 +33,10 @@ pub fn note(text: String) {
 fn other_apps() -> Vec<String> {
     const NAMES: [&str; 13] =
         ["swarm", "hator", "synchub", "iot_driver", "aula", "sc620", "signalrgb", "icue", "openrgb", "armoury", "lightingservice", "razer", "lghub"];
-    let mut found = vec![];
-    unsafe {
-        let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return found };
-        let mut item = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut more = Process32FirstW(list, &mut item).is_ok();
-        while more {
-            let end = item.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
-            let name = String::from_utf16_lossy(&item.szExeFile[..end]);
-            if NAMES.iter().any(|part| name.to_lowercase().contains(part)) && !found.contains(&name) {
-                found.push(name);
-            }
-            more = Process32NextW(list, &mut item).is_ok();
-        }
-        let _ = CloseHandle(list);
-    }
+    let mut found: Vec<String> = system::programs().into_iter().map(|(_, name)| name).collect();
+    found.retain(|name| NAMES.iter().any(|part| name.to_lowercase().contains(part)));
+    found.sort();
+    found.dedup();
     found
 }
 

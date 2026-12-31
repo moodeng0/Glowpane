@@ -8,10 +8,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
-use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
-use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::Win32::Foundation::ERROR_CANCELLED;
 
 use super::web::{self, Part, is_genuine};
 use super::{Doing, Problem, Work};
@@ -129,29 +126,11 @@ fn run_as_admin(folder: &Path) -> Result<(), Problem> {
         let pretend = self::folder();
         return fs::create_dir_all(&pretend).and_then(|_| fs::copy(folder.join(OPEN_RGB.file_name), pretend.join("OpenRGB.exe"))).map(|_| ()).or_say("Couldn't pretend");
     }
-    let program = HSTRING::from(system::this_program().as_path());
-    let words = HSTRING::from(format!("{ADMIN_ARGUMENT} \"{}\"", folder.display()));
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS,
-        lpVerb: w!("runas"),
-        lpFile: PCWSTR(program.as_ptr()),
-        lpParameters: PCWSTR(words.as_ptr()),
-        ..Default::default()
-    };
-    let mut code = 0;
-    unsafe {
-        if let Err(problem) = ShellExecuteExW(&mut info) {
-            if problem.code() == ERROR_CANCELLED.to_hresult() {
-                return Err(Problem::new("OpenRGB needs your permission to install. Try again and click Yes."));
-            }
-            return Err(problem).or_say("Couldn't start setting up OpenRGB");
-        }
-        WaitForSingleObject(info.hProcess, INFINITE);
-        let _ = GetExitCodeProcess(info.hProcess, &mut code);
-        let _ = CloseHandle(info.hProcess);
+    let code = system::run_as_admin(&format!("{ADMIN_ARGUMENT} \"{}\"", folder.display()));
+    if code.as_ref().is_err_and(|problem| problem.code() == ERROR_CANCELLED.to_hresult()) {
+        return Err(Problem::new("OpenRGB needs your permission to install. Try again and click Yes."));
     }
-    match code as i32 {
+    match code.or_say("Couldn't start setting up OpenRGB")? {
         0 => Ok(()),
         1618 => Err(Problem::new("Windows is busy installing something else. Wait a minute, then try again.")),
         code => Err(Problem::new(format!("OpenRGB didn't install (code {code}). Restart your PC and try again."))),

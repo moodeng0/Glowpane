@@ -11,7 +11,7 @@ mod ui;
 
 use std::path::Path;
 
-use setup::{engine_setup, installer};
+use setup::{engine_setup, installer, other_apps};
 
 fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
@@ -21,6 +21,10 @@ fn main() {
         && first == engine_setup::ADMIN_ARGUMENT
     {
         std::process::exit(engine_setup::install_as_admin(Path::new(folder)));
+    }
+
+    if words == [other_apps::ADMIN_ARGUMENT] {
+        return other_apps::stop_all();
     }
 
     let has = |word: &str| words.iter().any(|w| w == word);

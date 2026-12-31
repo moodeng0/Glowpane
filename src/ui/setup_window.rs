@@ -1,5 +1,6 @@
 //! The installer window. It installs, updates and removes Glowpane.
 
+use std::borrow::Cow;
 use std::f32::consts::PI;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -12,7 +13,7 @@ use super::widgets::*;
 use super::window::Cursor;
 use crate::app::{Action, Courier, Letter};
 use crate::settings::{self, Settings, wants_animation};
-use crate::setup::{Problem, Work, engine_setup, installer};
+use crate::setup::{Problem, Work, engine_setup, installer, other_apps};
 use crate::system;
 
 pub const SIZE: (f32, f32) = (800.0, 480.0);
@@ -46,6 +47,11 @@ pub struct SetupWindow {
     /// Asked once per step, because looking for files for every frame would be slow.
     needs_engine: bool,
     is_installed: bool,
+    /// Other lighting apps that are open, and whether to close them
+    others: Vec<&'static str>,
+    closes_others: bool,
+    /// The ones that were open when the work started
+    closed: Vec<&'static str>,
 
     logo: Vec<u32>,
     drifts: bool,
@@ -70,6 +76,9 @@ impl SetupWindow {
             is_too_late_to_cancel: false,
             needs_engine: engine_setup::is_needed(),
             is_installed,
+            others: other_apps::open(),
+            closes_others: true,
+            closed: vec![],
             logo: vec![],
             drifts: wants_animation(),
             time: 0.0,
@@ -98,12 +107,18 @@ impl SetupWindow {
         let courier = self.courier.clone();
         let report = courier.clone();
         let work = Work { report: Arc::new(move |text, done| report.send(Letter::Progress(text.into(), done))), cancel: self.cancel.clone() };
+        self.closed = if self.closes_others && !self.is_removing { std::mem::take(&mut self.others) } else { vec![] };
+        let closing = (!self.closed.is_empty()).then(|| format!("Closing {}…", other_apps::in_words(&self.closed)));
         let (is_removing, delete_settings) = (self.is_removing, self.delete_settings);
         let (starts, on_desktop, wants_engine) = (self.start_with_windows, self.on_desktop, self.needs_engine && self.wants_everything);
         std::thread::spawn(move || {
             let result = if is_removing {
                 installer::remove(delete_settings)
             } else {
+                if let Some(text) = closing {
+                    (work.report)(&text, 0.0);
+                    other_apps::close();
+                }
                 // Copying the app is only a tiny part of the line. Getting OpenRGB is the rest.
                 let share = if wants_engine { 0.05 } else { 1.0 };
                 installer::install(starts, on_desktop, &work.part(0.0, share)).and_then(|_| {
@@ -125,6 +140,8 @@ impl SetupWindow {
     pub fn finish(&mut self, result: Result<(), Problem>) {
         self.needs_engine = engine_setup::is_needed();
         self.is_installed = installer::is_installed();
+        self.others = other_apps::open();
+        self.closed.retain(|app| !self.others.contains(app));
         self.step = if result.is_ok() { Step::Finished } else { Step::Ready };
         self.problem = match result {
             Err(Problem::Failed(text)) => Some(text),
@@ -144,11 +161,18 @@ impl SetupWindow {
         }
     }
 
-    fn note(&self) -> &str {
+    fn note(&self) -> Cow<'_, str> {
         if let Some(problem) = &self.problem {
-            return problem;
+            return problem.into();
         }
-        match (self.is_removing, &self.step) {
+        let is_done = self.step == Step::Finished && !self.is_removing;
+        if is_done && !self.others.is_empty() {
+            return format!("Still open: {}. Close it yourself, so your lights don't flash or show the wrong colors.", other_apps::in_words(&self.others)).into();
+        }
+        if is_done && !self.closed.is_empty() {
+            return format!("Closed {}. It can open again with Windows, so switch that off in its own settings.", other_apps::in_words(&self.closed)).into();
+        }
+        let note = match (self.is_removing, &self.step) {
             (_, Step::Working) => &self.progress.0,
             (true, Step::Ready) if self.needs_engine => "",
             (true, Step::Ready) => "OpenRGB stays on your PC. If you don't need it, you can remove it in Windows Settings.",
@@ -161,7 +185,8 @@ impl SetupWindow {
             (false, Step::Ready) => {
                 "Without OpenRGB, most devices won't show up. Wi-Fi lights, VIA keyboards, Hator Skyfall, AULA SC620 and most Roccat mice still will."
             },
-        }
+        };
+        note.into()
     }
 
     fn main_button(&self) -> &'static str {
@@ -271,9 +296,15 @@ impl SetupWindow {
             ui.c.fill(rect(line.x, line.y, line.w * self.progress.1 as f32, 3.0), 1.5, Color::hex(0xF0ECEF));
         }
         const MOST: f32 = 660.0;
+        let mut bottom = row.y - 29.0;
+        if self.step == Step::Ready && !self.is_removing && !self.others.is_empty() {
+            let text = format!("Close {} first, so your lights don't flash", other_apps::in_words(&self.others));
+            self.closes_others ^= ui.check_box(id("close others"), LEFT, bottom - 18.0, &text, self.closes_others, true).clicked;
+            bottom -= 30.0;
+        }
         let note = self.note();
-        let (_, tall) = ui.c.tools.measure_in(note, NORMAL, MOST, 0.0, Fit::Wrap);
-        ui.c.text_in(note, LEFT, row.y - 29.0 - tall, NORMAL, Color::hex(0xD8D1D7), MOST, 0.0, Fit::Wrap);
+        let (_, tall) = ui.c.tools.measure_in(&note, NORMAL, MOST, 0.0, Fit::Wrap);
+        ui.c.text_in(&note, LEFT, bottom - tall, NORMAL, Color::hex(0xD8D1D7), MOST, 0.0, Fit::Wrap);
 
         if touch.clicked || by_enter {
             match self.step {
