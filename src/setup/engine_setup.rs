@@ -117,7 +117,7 @@ fn download_and_install(parts: &[&Part], folder: &Path, work: &Work) -> Result<(
 // ---- The part that needs administrator permission. It runs in a second, windowless copy of Glowpane. ----
 
 pub const ADMIN_ARGUMENT: &str = "--install-engine";
-const NO_WINDOW: u32 = 0x0800_0000;
+pub(super) const NO_WINDOW: u32 = 0x0800_0000;
 const FAILED: i32 = -1;
 const NOT_GENUINE: i32 = -2;
 

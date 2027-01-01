@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DELETE, VK_F2};
@@ -21,7 +22,7 @@ use crate::lighting::effects::{Effect, Look, Rgb, from_hsv, mix, to_hsv};
 use crate::lighting::scenes::{self, Scene};
 use crate::lighting::wifi;
 use crate::settings::{SavedLook, SavedScene, wants_animation};
-use crate::setup::engine_setup;
+use crate::setup::{engine_setup, other_apps};
 
 pub const SIZE: (f32, f32) = (1080.0, 800.0);
 pub const SMALLEST: (f32, f32) = (900.0, 680.0);
@@ -50,6 +51,12 @@ pub struct MainWindow {
     /// The button that starts or gets OpenRGB, when it's needed.
     fix: Option<&'static str>,
     is_getting_open_rgb: bool,
+
+    /// Other lighting apps that are open, and when we last looked.
+    others: Vec<&'static str>,
+    looked_at: Option<Instant>,
+    /// Still busy closing them.
+    closing: Option<JoinHandle<()>>,
 }
 
 /// One device: its picture, its name, and whether you're changing it.
@@ -128,6 +135,9 @@ impl MainWindow {
             empty_text: "",
             fix: None,
             is_getting_open_rgb: false,
+            others: vec![],
+            looked_at: None,
+            closing: None,
         };
         window.input.set_on(shared.settings.show_input);
         window.make_tiles(shared);
@@ -377,8 +387,32 @@ impl MainWindow {
                 self.fix_connection(shared);
             }
         }
-        let status = shared.engine.wifi_hint().unwrap_or(&self.status);
+        self.look_for_others();
+        let mut warning = None;
+        if !self.others.is_empty() && self.fix.is_none() {
+            let is_closing = self.closing.is_some();
+            let text = if self.others.len() == 1 { "Close it" } else { "Close them" };
+            let width = ui.button_width(text);
+            right -= width + 12.0;
+            if ui.button(id("others"), rect(right, 10.0, width, 32.0), text, !is_closing) {
+                self.closing = Some(std::thread::spawn(other_apps::close));
+            }
+            let names = if self.others.len() > 2 { "Other lighting apps".into() } else { other_apps::in_words(&self.others) };
+            warning = Some(if is_closing { format!("Closing {names}…") } else { format!("{names} can make your lights flash") });
+        }
+        let status = warning.as_deref().or(shared.engine.wifi_hint()).unwrap_or(&self.status);
         ui.c.text_right(status, rect(0.0, 0.0, right - 16.0, TITLE_BAR), NORMAL, TEXT_SOFT);
+    }
+
+    fn look_for_others(&mut self) {
+        let is_closed = self.closing.as_ref().is_some_and(JoinHandle::is_finished);
+        if is_closed {
+            self.closing = None;
+        }
+        if is_closed || self.looked_at.is_none_or(|at| at.elapsed() > Duration::from_secs(10)) {
+            self.others = other_apps::open();
+            self.looked_at = Some(Instant::now());
+        }
     }
 
     // ---- Left side: your devices ----

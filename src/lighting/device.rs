@@ -160,6 +160,8 @@ pub struct State {
     /// True if the last thing we sent wasn't moving, so there's no need to send it again.
     pub was_still: bool,
     pub sent_at: Option<Instant>,
+    /// When we last told it that we choose the colors.
+    pub took_over_at: Option<Instant>,
     last_turn: Option<Instant>,
 }
 
@@ -356,6 +358,13 @@ impl State {
         self.layers.last().is_some_and(|top| top.progress < 1.0)
     }
 
+    /// True if it's time to tell the device that we choose the colors. A motherboard can go back to its own rainbow
+    /// without telling anyone, for example after sleep. Then it keeps flashing between that and our colors, so it's
+    /// told again every now and then.
+    pub fn must_take_over(&self, kind: Kind, again: Duration) -> bool {
+        self.took_over_at.is_none_or(|at| kind == Kind::Motherboard && at.elapsed() >= again)
+    }
+
     /// Moves the animation and any fade along.
     pub fn advance(&mut self, seconds: f64) {
         for i in (0..self.layers.len()).rev() {
@@ -415,6 +424,17 @@ pub mod tests {
         assert!(!d.lock().is_fading());
         assert_eq!(d.lock().layers.len(), 1);
         assert_eq!(d.shown().at(1.0, 0.5), Rgb::hex(0x0000FF));
+    }
+
+    #[test]
+    fn only_a_motherboard_is_taken_over_again() {
+        let (now, later) = (Duration::ZERO, Duration::from_secs(60));
+        // What it seemed to show when it was found doesn't count: it may be playing an effect of its own.
+        let mut state = State { last_sent: Some(Look::off()), ..Default::default() };
+        assert!(state.must_take_over(Kind::Keyboard, later) && state.must_take_over(Kind::Motherboard, later));
+        state.took_over_at = Some(Instant::now());
+        assert!(!state.must_take_over(Kind::Motherboard, later) && state.must_take_over(Kind::Motherboard, now));
+        assert!(!state.must_take_over(Kind::Keyboard, now));
     }
 
     #[test]

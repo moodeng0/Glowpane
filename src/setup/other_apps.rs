@@ -1,11 +1,14 @@
 //! Other lighting apps. Two of them talking to the same device makes it flash or show the wrong colors, so the
-//! installer can close them.
+//! installer and the main window can close them.
 
+use std::os::windows::process::CommandExt;
+use std::process::Command;
 use std::time::Duration;
 
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 
+use super::engine_setup::NO_WINDOW;
 use crate::system;
 
 pub const ADMIN_ARGUMENT: &str = "--close-lighting-apps";
@@ -63,6 +66,11 @@ pub fn close() {
 
 /// Also what the copy with administrator permission does.
 pub fn stop_all() {
+    // Windows may start this service again if it's only closed, so ask it to stop first. Without administrator
+    // permission nothing happens here.
+    if open().contains(&"Armoury Crate") {
+        let _ = Command::new(system::folder(&system::SYSTEM).join("sc.exe")).args(["stop", "LightingService"]).creation_flags(NO_WINDOW).status();
+    }
     // Some start each other again, so look more than once.
     for _ in 0..4 {
         for (id, _) in running() {

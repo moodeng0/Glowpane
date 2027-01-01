@@ -392,21 +392,22 @@ fn play_frame(client: Option<&mut Client>, device: &Device, look: &Look) -> io::
     // repeated by their helpers.
     const REPEAT: Duration = Duration::from_secs(5);
     let is_off = *look == Look::off();
-    let (is_still, is_first) = {
+    let (is_still, take_over) = {
         let state = device.lock();
         let is_still = look.effect == Effect::Solid && (is_off || !state.is_fading());
         if is_still && state.was_still && state.last_sent.as_ref() == Some(look) && (device.direct.is_some() || state.sent_at.is_some_and(|at| at.elapsed() < REPEAT)) {
             return Ok(());
         }
-        (is_still, state.last_sent.is_none())
+        (is_still, state.must_take_over(device.kind, REPEAT))
     };
     let shown = if is_off { Default::default() } else { device.shown() };
     let colors: Vec<Rgb> = device.positions.iter().map(|(x, y)| shown.at(*x, *y)).collect();
     if let Some(direct) = &device.direct {
         direct.play(colors);
     } else if let Some(client) = client {
-        if is_first {
+        if take_over {
             client.use_custom_colors(device)?;
+            device.lock().took_over_at = Some(Instant::now());
         }
         client.set_colors(device, &colors)?;
     }

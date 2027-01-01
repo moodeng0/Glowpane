@@ -64,7 +64,7 @@ Made for Windows 11 (64-bit). Windows 10 should work too, but hasn't been tested
 1. Download **GlowpaneSetup.exe** from the [latest release](https://github.com/moodeng0/Glowpane/releases/latest) and open it.
 2. Leave **Everything** selected and click **Install**. Windows asks for permission.
 
-Other lighting apps, like SignalRGB, iCUE or Armoury Crate, fight Glowpane over your lights and can make them flash. If the installer finds one that's open, it offers to close it. Switch off **Start with Windows** in that app too, or it comes back when you restart your PC.
+Other lighting apps, like SignalRGB, iCUE or Armoury Crate, fight Glowpane over your lights and can make them flash. If one is open, the installer and the Glowpane window both offer to close it. Switch off **Start with Windows** in that app too, or it comes back when you restart your PC.
 
 > [!NOTE]
 > Windows may say "Windows protected your PC". That's because Glowpane isn't signed with a paid certificate yet. If you downloaded it from this page, click **More info**, then **Run anyway**.
